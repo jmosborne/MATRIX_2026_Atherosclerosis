@@ -38,7 +38,7 @@ endif()
 ################################
 
 # Get includes from the project's chaste target
-get_target_property(PROJECT_INCLUDE_DIRS chaste_project_template_project INCLUDE_DIRECTORIES)
+get_target_property(PROJECT_INCLUDE_DIRS chaste_project_MATRIX_2026_Atherosclerosis INCLUDE_DIRECTORIES)
 
 # Inherit the include configuration that PyChaste exposes for
 # VTK, PETSc4Py and the pybind11 typecasters.
@@ -94,7 +94,7 @@ execute_process(
 )
 
 # Target for manually regenerating wrappers
-add_custom_target(template_project_wrappers
+add_custom_target(MATRIX_2026_Atherosclerosis_wrappers
     COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_CURRENT_BINARY_DIR}/wrappers
     COMMAND ${WRAPPER_GENERATION_COMMAND}
 )
@@ -106,8 +106,8 @@ list(APPEND PROJECT_INCLUDE_DIRS ${_include_dirs})
 ################################
 ####  Build Python module
 ################################
-# Creates a `_template_project_all` library from the Python wrappers.
-# When built, it can be used in Python as `from template_project._template_project_all import *`.
+# Creates a `_MATRIX_2026_Atherosclerosis_all` library from the Python wrappers.
+# When built, it can be used in Python as `from MATRIX_2026_Atherosclerosis._MATRIX_2026_Atherosclerosis_all import *`.
 
 file(GLOB_RECURSE WRAPPER_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_BINARY_DIR}/wrappers/all/*.cpp
@@ -121,32 +121,32 @@ if(NOT WRAPPER_SOURCES)
         "  ${CMAKE_CURRENT_BINARY_DIR}/cppwg.log")
 endif()
 
-pybind11_add_module(_template_project_all OPT_SIZE ${WRAPPER_SOURCES})
+pybind11_add_module(_MATRIX_2026_Atherosclerosis_all OPT_SIZE ${WRAPPER_SOURCES})
 
-target_link_libraries(_template_project_all PRIVATE
+target_link_libraries(_MATRIX_2026_Atherosclerosis_all PRIVATE
     Chaste_COMMON_DEPS
-    chaste_project_template_project
+    chaste_project_MATRIX_2026_Atherosclerosis
     chaste_pychaste
 )
 
-target_include_directories(_template_project_all PRIVATE ${PROJECT_INCLUDE_DIRS})
+target_include_directories(_MATRIX_2026_Atherosclerosis_all PRIVATE ${PROJECT_INCLUDE_DIRS})
 
 # -g0: Disable debug symbols in the Python modules as they are not needed.
-target_compile_options(_template_project_all PRIVATE -Wno-unused-local-typedefs -g0)
+target_compile_options(_MATRIX_2026_Atherosclerosis_all PRIVATE -Wno-unused-local-typedefs -g0)
 
 # Perform link-time optimization for Release builds only.
-set_target_properties(_template_project_all PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+set_target_properties(_MATRIX_2026_Atherosclerosis_all PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # clang ThinLTO needs lld.
-    target_link_options(_template_project_all PRIVATE -fuse-ld=lld)
+    target_link_options(_MATRIX_2026_Atherosclerosis_all PRIVATE -fuse-ld=lld)
 endif()
 
-set_target_properties(_template_project_all PROPERTIES
-    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/package/template_project
+set_target_properties(_MATRIX_2026_Atherosclerosis_all PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/package/MATRIX_2026_Atherosclerosis
 )
 
-add_dependencies(_template_project_all pychaste)
-add_dependencies(project_template_project _template_project_all)
+add_dependencies(_MATRIX_2026_Atherosclerosis_all pychaste)
+add_dependencies(project_MATRIX_2026_Atherosclerosis _MATRIX_2026_Atherosclerosis_all)
 
 ################################
 ####  Copy Python source
