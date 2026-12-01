@@ -1,0 +1,156 @@
+/*
+
+Copyright (c) 2005-2026, University of Oxford.
+All rights reserved.
+
+University of Oxford means the Chancellor, Masters and Scholars of the
+University of Oxford, having an administrative office at Wellington
+Square, Oxford OX1 2JD, UK.
+
+This file is part of Chaste.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+ * Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+ * Neither the name of the University of Oxford nor the names of its
+   contributors may be used to endorse or promote products derived from this
+   software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+*/
+
+#ifndef PARABOLICFIXEDDOMAINPDEMODIFIER_HPP_
+#define PARABOLICFIXEDDOMAINPDEMODIFIER_HPP_
+
+#include "ChasteSerialization.hpp"
+#include <boost/serialization/base_object.hpp>
+
+#include "ParabolicBoxDomainPdeModifier.hpp"
+#include "TetrahedralMesh.hpp"
+
+/**
+ * A modifier class in which a linear parabolic PDE coupled to a cell-based simulation
+ * is solved on a fixed, arbitrary (user-supplied) finite element mesh.
+ *
+ * This is a version of ParabolicBoxDomainPdeModifier that, instead of generating a
+ * regular FE mesh on a cuboid (box) domain, takes an arbitrary TetrahedralMesh in its
+ * constructor. The boundary condition supplied to the constructor is imposed as a
+ * Dirichlet condition on *all* boundary nodes of the supplied mesh. For example, for
+ * an annular mesh the condition is applied on both the internal and external boundaries.
+ *
+ * Notes:
+ *  - The supplied mesh is NOT deleted by this class; it must outlive the modifier.
+ *  - All cells in the population must remain inside the supplied mesh, so an
+ *    appropriate cell population boundary condition should be used.
+ *  - Moving the solution with the cells (SetMoveSolutionWithCells) is not supported,
+ *    as it relies on regenerating a box mesh.
+ *  - Archiving does not restore the FE mesh; it must be re-supplied on load.
+ */
+template<unsigned DIM>
+class ParabolicFixedDomainPdeModifier : public ParabolicBoxDomainPdeModifier<DIM>
+{
+private:
+
+    /** Needed for serialization. */
+    friend class boost::serialization::access;
+    /**
+     * Boost Serialization method for archiving/checkpointing.
+     * Archives the object and its member variables.
+     *
+     * @param archive  The boost archive.
+     * @param version  The current version of this class.
+     */
+    template<class Archive>
+    void serialize(Archive & archive, const unsigned int version)
+    {
+        archive & boost::serialization::base_object<ParabolicBoxDomainPdeModifier<DIM> >(*this);
+    }
+
+public:
+
+    /**
+     * Constructor.
+     *
+     * @param pPde A shared pointer to a linear PDE object (defaults to NULL)
+     * @param pBoundaryCondition A shared pointer to an abstract boundary condition
+     *     (defaults to NULL, corresponding to a constant boundary condition with value zero)
+     * @param pFeMesh A pointer to an arbitrary tetrahedral mesh on which to solve the PDE
+     *     (defaults to NULL). The Dirichlet boundary condition is applied on all boundary
+     *     nodes of this mesh. The mesh is not owned (and not deleted) by this class.
+     * @param solution solution vector (defaults to NULL)
+     */
+    ParabolicFixedDomainPdeModifier(boost::shared_ptr<AbstractLinearPde<DIM,DIM> > pPde=boost::shared_ptr<AbstractLinearPde<DIM,DIM> >(),
+                                    boost::shared_ptr<AbstractBoundaryCondition<DIM> > pBoundaryCondition=boost::shared_ptr<AbstractBoundaryCondition<DIM> >(),
+                                    TetrahedralMesh<DIM,DIM>* pFeMesh=nullptr,
+                                    Vec solution=nullptr);
+
+    /**
+     * Destructor.
+     */
+    ~ParabolicFixedDomainPdeModifier() override = default;
+
+    /**
+     * Overridden OutputSimulationModifierParameters() method.
+     * Output any simulation modifier parameters to file.
+     *
+     * @param rParamsFile the file stream to which the parameters are output
+     */
+    void OutputSimulationModifierParameters(out_stream& rParamsFile) override;
+};
+
+#include "SerializationExportWrapper.hpp"
+EXPORT_TEMPLATE_CLASS_SAME_DIMS(ParabolicFixedDomainPdeModifier)
+
+namespace boost
+{
+namespace serialization
+{
+template<class Archive, unsigned DIM>
+inline void save_construct_data(
+    Archive & ar, const ParabolicFixedDomainPdeModifier<DIM> * t, const unsigned int file_version)
+{
+    if (t->GetSolution())
+    {
+        std::string archive_filename = ArchiveLocationInfo::GetArchiveDirectory() + "solution.vec";
+        PetscTools::DumpPetscObject(t->GetSolution(), archive_filename);
+    }
+}
+
+template<class Archive, unsigned DIM>
+inline void load_construct_data(
+    Archive & ar, ParabolicFixedDomainPdeModifier<DIM> * t, const unsigned int file_version)
+{
+    Vec solution = nullptr;
+
+    std::string archive_filename = ArchiveLocationInfo::GetArchiveDirectory() + "solution.vec";
+    FileFinder file_finder(archive_filename, RelativeTo::Absolute);
+
+    if (file_finder.Exists())
+    {
+        PetscTools::ReadPetscObject(solution, archive_filename);
+    }
+
+    // Note: the FE mesh is not archived, so must be re-supplied after loading
+    ::new(t)ParabolicFixedDomainPdeModifier<DIM>(boost::shared_ptr<AbstractLinearPde<DIM, DIM> >(),
+                                                 boost::shared_ptr<AbstractBoundaryCondition<DIM> >(),
+                                                 nullptr,
+                                                 solution);
+}
+}
+} // namespace ...
+
+#endif /*PARABOLICFIXEDDOMAINPDEMODIFIER_HPP_*/
