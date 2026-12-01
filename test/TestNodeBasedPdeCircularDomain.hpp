@@ -110,7 +110,9 @@ public:
         {
             c_vector<double,2> location = population.GetNode(node_index)->rGetLocation();
             double radius_squared = location[0]*location[0] + location[1]*location[1];
-            TS_ASSERT_LESS_THAN_EQUALS(radius_squared, 9.01);
+            // SphereGeometryBoundaryCondition keeps cells within maximum_distance
+            // of the circle surface, i.e. radius <= sphere_radius + maximum_distance = 4
+            TS_ASSERT_LESS_THAN_EQUALS(radius_squared, 16.01);
         }
     }
 };

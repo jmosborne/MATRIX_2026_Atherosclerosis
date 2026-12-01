@@ -35,6 +35,8 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "ParabolicFixedDomainPdeModifier.hpp"
 
+#include <cfloat>
+
 template<unsigned DIM>
 ParabolicFixedDomainPdeModifier<DIM>::ParabolicFixedDomainPdeModifier(boost::shared_ptr<AbstractLinearPde<DIM,DIM> > pPde,
                                                                       boost::shared_ptr<AbstractBoundaryCondition<DIM> > pBoundaryCondition,
@@ -45,7 +47,13 @@ ParabolicFixedDomainPdeModifier<DIM>::ParabolicFixedDomainPdeModifier(boost::sha
                                          false, // Dirichlet boundary condition
                                          boost::shared_ptr<ChasteCuboid<DIM> >(), // no box domain
                                          1.0,
-                                         solution)
+                                         solution),
+      mUseSeparateBoundaryConditions(false),
+      mpInnerBoundaryCondition(pBoundaryCondition),
+      mIsInnerNeumannBoundaryCondition(false),
+      mpOuterBoundaryCondition(pBoundaryCondition),
+      mIsOuterNeumannBoundaryCondition(false),
+      mDomainCentre(zero_vector<double>(DIM))
 {
     if (pFeMesh != nullptr)
     {
@@ -61,14 +69,124 @@ ParabolicFixedDomainPdeModifier<DIM>::ParabolicFixedDomainPdeModifier(boost::sha
      * With mSetBcsOnBoxBoundary left at its default (true), the inherited
      * ConstructBoundaryConditionsContainerHelper() imposes the Dirichlet condition
      * on every boundary node of mpFeMesh, i.e. on all boundaries of the supplied
-     * mesh (e.g. the internal and external boundaries of an annulus).
+     * mesh (e.g. the internal and external boundaries of an annulus). This may be
+     * overridden per boundary using SetInnerBoundaryCondition() and
+     * SetOuterBoundaryCondition().
      */
+}
+
+template<unsigned DIM>
+void ParabolicFixedDomainPdeModifier<DIM>::SetInnerBoundaryCondition(boost::shared_ptr<AbstractBoundaryCondition<DIM> > pBoundaryCondition,
+                                                                     bool isNeumannBoundaryCondition)
+{
+    mUseSeparateBoundaryConditions = true;
+    mpInnerBoundaryCondition = pBoundaryCondition;
+    mIsInnerNeumannBoundaryCondition = isNeumannBoundaryCondition;
+}
+
+template<unsigned DIM>
+void ParabolicFixedDomainPdeModifier<DIM>::SetOuterBoundaryCondition(boost::shared_ptr<AbstractBoundaryCondition<DIM> > pBoundaryCondition,
+                                                                     bool isNeumannBoundaryCondition)
+{
+    mUseSeparateBoundaryConditions = true;
+    mpOuterBoundaryCondition = pBoundaryCondition;
+    mIsOuterNeumannBoundaryCondition = isNeumannBoundaryCondition;
+}
+
+template<unsigned DIM>
+void ParabolicFixedDomainPdeModifier<DIM>::SetDomainCentre(const c_vector<double, DIM>& rDomainCentre)
+{
+    mDomainCentre = rDomainCentre;
+}
+
+template<unsigned DIM>
+const c_vector<double, DIM>& ParabolicFixedDomainPdeModifier<DIM>::rGetDomainCentre() const
+{
+    return mDomainCentre;
+}
+
+template<unsigned DIM>
+std::shared_ptr<BoundaryConditionsContainer<DIM,DIM,1> > ParabolicFixedDomainPdeModifier<DIM>::ConstructBoundaryConditionsContainer(AbstractCellPopulation<DIM,DIM>& rCellPopulation)
+{
+    if (!mUseSeparateBoundaryConditions)
+    {
+        // Default behaviour: Dirichlet condition on all boundary nodes
+        return ParabolicBoxDomainPdeModifier<DIM>::ConstructBoundaryConditionsContainer(rCellPopulation);
+    }
+
+    std::shared_ptr<BoundaryConditionsContainer<DIM,DIM,1> > p_bcc(new BoundaryConditionsContainer<DIM,DIM,1>(false));
+
+    /*
+     * Classify the boundary as inner/outer by distance from the domain centre,
+     * split at the mid-radius of the boundary nodes.
+     */
+    double min_radius = DBL_MAX;
+    double max_radius = 0.0;
+    for (auto node_iter = this->mpFeMesh->GetBoundaryNodeIteratorBegin();
+         node_iter != this->mpFeMesh->GetBoundaryNodeIteratorEnd();
+         ++node_iter)
+    {
+        double radius = norm_2((*node_iter)->rGetLocation() - mDomainCentre);
+        min_radius = std::min(min_radius, radius);
+        max_radius = std::max(max_radius, radius);
+    }
+    double threshold_radius = 0.5*(min_radius + max_radius);
+
+    // Impose any Dirichlet conditions on boundary nodes
+    for (auto node_iter = this->mpFeMesh->GetBoundaryNodeIteratorBegin();
+         node_iter != this->mpFeMesh->GetBoundaryNodeIteratorEnd();
+         ++node_iter)
+    {
+        double radius = norm_2((*node_iter)->rGetLocation() - mDomainCentre);
+        bool is_inner = (radius < threshold_radius);
+
+        bool is_neumann = is_inner ? mIsInnerNeumannBoundaryCondition : mIsOuterNeumannBoundaryCondition;
+        boost::shared_ptr<AbstractBoundaryCondition<DIM> > p_bc = is_inner ? mpInnerBoundaryCondition : mpOuterBoundaryCondition;
+
+        if (!is_neumann)
+        {
+            p_bcc->AddDirichletBoundaryCondition(*node_iter, p_bc.get());
+            this->mIsDirichletBoundaryNode[(*node_iter)->GetIndex()] = 1.0;
+        }
+    }
+
+    // Impose any Neumann conditions on boundary elements
+    for (auto elem_iter = this->mpFeMesh->GetBoundaryElementIteratorBegin();
+         elem_iter != this->mpFeMesh->GetBoundaryElementIteratorEnd();
+         ++elem_iter)
+    {
+        // Classify the boundary element by the mean radius of its nodes
+        double mean_radius = 0.0;
+        for (unsigned i=0; i<DIM; i++)
+        {
+            mean_radius += norm_2((*elem_iter)->GetNode(i)->rGetLocation() - mDomainCentre);
+        }
+        mean_radius /= DIM;
+        bool is_inner = (mean_radius < threshold_radius);
+
+        bool is_neumann = is_inner ? mIsInnerNeumannBoundaryCondition : mIsOuterNeumannBoundaryCondition;
+        boost::shared_ptr<AbstractBoundaryCondition<DIM> > p_bc = is_inner ? mpInnerBoundaryCondition : mpOuterBoundaryCondition;
+
+        if (is_neumann)
+        {
+            p_bcc->AddNeumannBoundaryCondition(*elem_iter, p_bc.get());
+        }
+    }
+
+    return p_bcc;
 }
 
 template<unsigned DIM>
 void ParabolicFixedDomainPdeModifier<DIM>::OutputSimulationModifierParameters(out_stream& rParamsFile)
 {
-    // No parameters to output, so just call method on direct parent class
+    *rParamsFile << "\t\t\t<UseSeparateBoundaryConditions>" << mUseSeparateBoundaryConditions << "</UseSeparateBoundaryConditions>\n";
+    if (mUseSeparateBoundaryConditions)
+    {
+        *rParamsFile << "\t\t\t<IsInnerNeumannBoundaryCondition>" << mIsInnerNeumannBoundaryCondition << "</IsInnerNeumannBoundaryCondition>\n";
+        *rParamsFile << "\t\t\t<IsOuterNeumannBoundaryCondition>" << mIsOuterNeumannBoundaryCondition << "</IsOuterNeumannBoundaryCondition>\n";
+    }
+
+    // Call method on direct parent class
     ParabolicBoxDomainPdeModifier<DIM>::OutputSimulationModifierParameters(rParamsFile);
 }
 

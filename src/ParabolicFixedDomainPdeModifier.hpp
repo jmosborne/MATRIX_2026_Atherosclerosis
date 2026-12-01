@@ -48,9 +48,18 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *
  * This is a version of ParabolicBoxDomainPdeModifier that, instead of generating a
  * regular FE mesh on a cuboid (box) domain, takes an arbitrary TetrahedralMesh in its
- * constructor. The boundary condition supplied to the constructor is imposed as a
- * Dirichlet condition on *all* boundary nodes of the supplied mesh. For example, for
- * an annular mesh the condition is applied on both the internal and external boundaries.
+ * constructor. By default the boundary condition supplied to the constructor is imposed
+ * as a Dirichlet condition on *all* boundary nodes of the supplied mesh. For example,
+ * for an annular mesh the condition is applied on both the internal and external
+ * boundaries.
+ *
+ * Alternatively, separate boundary conditions may be set on the "inner" and "outer"
+ * boundaries using SetInnerBoundaryCondition() and SetOuterBoundaryCondition(), each
+ * of which may independently be Dirichlet or Neumann. Boundary nodes/elements are
+ * classified as inner or outer according to their distance from the domain centre
+ * (settable via SetDomainCentre(), defaults to the origin), split at the mid-radius
+ * of the boundary. If both setters are left uncalled, the constructor behaviour
+ * (Dirichlet everywhere) is retained.
  *
  * Notes:
  *  - The supplied mesh is NOT deleted by this class; it must outlive the modifier.
@@ -58,18 +67,40 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *    appropriate cell population boundary condition should be used.
  *  - Moving the solution with the cells (SetMoveSolutionWithCells) is not supported,
  *    as it relies on regenerating a box mesh.
- *  - Archiving does not restore the FE mesh; it must be re-supplied on load.
+ *  - Archiving does not restore the FE mesh or the boundary condition objects; these
+ *    must be re-supplied on load.
  */
 template<unsigned DIM>
 class ParabolicFixedDomainPdeModifier : public ParabolicBoxDomainPdeModifier<DIM>
 {
 private:
 
+    /** Whether separate inner/outer boundary conditions have been set. */
+    bool mUseSeparateBoundaryConditions;
+
+    /** Boundary condition imposed on the inner boundary (used if mUseSeparateBoundaryConditions). */
+    boost::shared_ptr<AbstractBoundaryCondition<DIM> > mpInnerBoundaryCondition;
+
+    /** Whether the inner boundary condition is Neumann (false corresponds to Dirichlet). */
+    bool mIsInnerNeumannBoundaryCondition;
+
+    /** Boundary condition imposed on the outer boundary (used if mUseSeparateBoundaryConditions). */
+    boost::shared_ptr<AbstractBoundaryCondition<DIM> > mpOuterBoundaryCondition;
+
+    /** Whether the outer boundary condition is Neumann (false corresponds to Dirichlet). */
+    bool mIsOuterNeumannBoundaryCondition;
+
+    /** Centre from which boundary nodes/elements are classified as inner or outer. Defaults to the origin. */
+    c_vector<double, DIM> mDomainCentre;
+
     /** Needed for serialization. */
     friend class boost::serialization::access;
     /**
      * Boost Serialization method for archiving/checkpointing.
      * Archives the object and its member variables.
+     *
+     * Note that the boundary condition objects are not archived; they must be
+     * re-supplied after loading.
      *
      * @param archive  The boost archive.
      * @param version  The current version of this class.
@@ -78,6 +109,13 @@ private:
     void serialize(Archive & archive, const unsigned int version)
     {
         archive & boost::serialization::base_object<ParabolicBoxDomainPdeModifier<DIM> >(*this);
+        archive & mUseSeparateBoundaryConditions;
+        archive & mIsInnerNeumannBoundaryCondition;
+        archive & mIsOuterNeumannBoundaryCondition;
+        for (unsigned i=0; i<DIM; i++)
+        {
+            archive & mDomainCentre[i];
+        }
     }
 
 public:
@@ -102,6 +140,59 @@ public:
      * Destructor.
      */
     ~ParabolicFixedDomainPdeModifier() override = default;
+
+    /**
+     * Set the boundary condition to impose on the inner boundary (the part of the
+     * boundary nearer the domain centre).
+     *
+     * Calling this (or SetOuterBoundaryCondition) switches the modifier to
+     * separate inner/outer boundary condition mode; the unset boundary defaults
+     * to the constructor-supplied Dirichlet condition.
+     *
+     * @param pBoundaryCondition the boundary condition object
+     * @param isNeumannBoundaryCondition whether the condition is Neumann (false for Dirichlet)
+     */
+    void SetInnerBoundaryCondition(boost::shared_ptr<AbstractBoundaryCondition<DIM> > pBoundaryCondition,
+                                   bool isNeumannBoundaryCondition);
+
+    /**
+     * Set the boundary condition to impose on the outer boundary (the part of the
+     * boundary further from the domain centre).
+     *
+     * Calling this (or SetInnerBoundaryCondition) switches the modifier to
+     * separate inner/outer boundary condition mode; the unset boundary defaults
+     * to the constructor-supplied Dirichlet condition.
+     *
+     * @param pBoundaryCondition the boundary condition object
+     * @param isNeumannBoundaryCondition whether the condition is Neumann (false for Dirichlet)
+     */
+    void SetOuterBoundaryCondition(boost::shared_ptr<AbstractBoundaryCondition<DIM> > pBoundaryCondition,
+                                   bool isNeumannBoundaryCondition);
+
+    /**
+     * Set the centre used to classify boundary nodes/elements as inner or outer.
+     *
+     * @param rDomainCentre the domain centre
+     */
+    void SetDomainCentre(const c_vector<double, DIM>& rDomainCentre);
+
+    /**
+     * @return mDomainCentre
+     */
+    const c_vector<double, DIM>& rGetDomainCentre() const;
+
+    /**
+     * Overridden ConstructBoundaryConditionsContainer() method.
+     *
+     * If separate inner/outer boundary conditions have been set, impose each
+     * (Dirichlet or Neumann) on its part of the boundary; otherwise fall back
+     * to the default behaviour (Dirichlet on all boundary nodes).
+     *
+     * @param rCellPopulation reference to the cell population
+     *
+     * @return the full boundary conditions container
+     */
+    std::shared_ptr<BoundaryConditionsContainer<DIM,DIM,1> > ConstructBoundaryConditionsContainer(AbstractCellPopulation<DIM,DIM>& rCellPopulation) override;
 
     /**
      * Overridden OutputSimulationModifierParameters() method.
