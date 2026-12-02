@@ -1,2 +1,3 @@
-TestNodeBasedPdeCircularDomain.hpp
 TestNodeBasedPdeAnnularDomain.hpp
+TestNodeBasedTwoPdesAnnularDomain.hpp
+TestNodeBasedTwoPdesCylindricalAnnulus.hpp

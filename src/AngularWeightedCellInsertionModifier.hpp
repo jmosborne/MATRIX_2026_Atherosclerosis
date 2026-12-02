@@ -48,16 +48,23 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  * annular domain), at angular positions drawn from a distribution proportional
  * to a non-negative weight function of the polar angle theta.
  *
+ * In 3D, if SetAxialRange() is called, cells are instead inserted on the surface
+ * of a cylinder (axis parallel to z through the centre), at positions (theta, z)
+ * with z in the given range, drawn from a distribution proportional to the weight
+ * function over that surface. Otherwise cells are inserted on the circle in the
+ * plane z = centre z.
+ *
  * The weight function is supplied as an AbstractBoundaryCondition, evaluated at
- * the point centre + radius*(cos(theta), sin(theta)) (in the x-y plane). This
+ * the point centre + radius*(cos(theta), sin(theta)) (in the x-y plane, plus the
+ * axial offset in 3D). This
  * means the same object used as a PDE boundary condition (for example a
  * GaussianAngularBoundaryCondition) can be reused here, so that cells enter
  * where the boundary concentration is highest.
  *
  * At the end of each time step, the number of insertions is drawn from a Poisson
- * distribution with mean (insertion rate)*dt. For each insertion an angle is drawn
- * by inverse-transform sampling of the weight function tabulated on a fine grid
- * in [-pi, pi). If an existing cell lies within the minimum separation of the
+ * distribution with mean (insertion rate)*dt. For each insertion an angle (and
+ * axial position) is drawn by inverse-transform sampling of the weight function
+ * tabulated on a fine grid in [-pi, pi) (times the axial range). If an existing cell lies within the minimum separation of the
  * proposed location, that insertion is skipped (this avoids singular repulsion
  * forces).
  *
@@ -97,7 +104,19 @@ private:
     /** Number of angular bins used to tabulate the weight function (default 720). */
     unsigned mNumAngularBins;
 
-    /** Normalised cumulative weights over the angular bins (built in SetupSolve()). */
+    /** Whether cells are inserted over an axial range in 3D (set by SetAxialRange()). */
+    bool mUseAxialRange;
+
+    /** Minimum axial (z) coordinate of insertion, if mUseAxialRange. */
+    double mMinZ;
+
+    /** Maximum axial (z) coordinate of insertion, if mUseAxialRange. */
+    double mMaxZ;
+
+    /** Number of axial bins used to tabulate the weight function (1 unless mUseAxialRange). */
+    unsigned mNumAxialBins;
+
+    /** Normalised cumulative weights over the (axial, angular) bins (built in SetupSolve()). */
     std::vector<double> mCumulativeWeights;
 
     /** Optional template cell copied to make new cells (need not be in the population). */
@@ -129,19 +148,24 @@ private:
         }
         archive & mMinimumSeparation;
         archive & mNumAngularBins;
+        archive & mUseAxialRange;
+        archive & mMinZ;
+        archive & mMaxZ;
+        archive & mNumAxialBins;
         archive & mCumulativeWeights;
         archive & mNumCellsInserted;
         archive & mNumInsertionsSkipped;
     }
 
-    /** Tabulate the cumulative distribution of the weight function over theta. */
+    /** Tabulate the cumulative distribution of the weight function over theta (and z). */
     void BuildCumulativeWeights();
 
     /**
      * @param theta polar angle
-     * @return the point on the insertion circle at this angle
+     * @param z axial coordinate (used only in 3D)
+     * @return the point on the insertion circle/cylinder at this position
      */
-    c_vector<double, DIM> GetLocationOnCircle(double theta) const;
+    c_vector<double, DIM> GetLocationOnSurface(double theta, double z) const;
 
     /**
      * Insert a single cell at the given location.
@@ -178,6 +202,16 @@ public:
     void SetNumAngularBins(unsigned numAngularBins);
 
     /**
+     * In 3D, insert cells over the cylinder surface with minZ <= z <= maxZ,
+     * rather than on a circle.
+     *
+     * @param minZ minimum axial coordinate
+     * @param maxZ maximum axial coordinate
+     * @param numAxialBins number of axial bins used to tabulate the weight function (default 200)
+     */
+    void SetAxialRange(double minZ, double maxZ, unsigned numAxialBins=200);
+
+    /**
      * Set a template cell, copied to create every inserted cell. The template
      * does not need to belong to the population, so the simulation may start
      * with no cells. If no template is set, the nearest existing cell is copied.
@@ -193,12 +227,13 @@ public:
     unsigned GetNumInsertionsSkipped() const;
 
     /**
-     * Draw an angle in [-pi, pi) from the distribution proportional to the weight function.
+     * Draw an insertion location from the distribution proportional to the weight
+     * function over the insertion circle (or cylinder surface).
      * SetupSolve() must have been called first.
      *
-     * @return the sampled angle
+     * @return the sampled location
      */
-    double SampleAngle() const;
+    c_vector<double, DIM> SampleLocation() const;
 
     /**
      * Overridden SetupSolve() method. Tabulates the weight function.

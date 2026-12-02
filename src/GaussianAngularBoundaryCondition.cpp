@@ -48,7 +48,10 @@ GaussianAngularBoundaryCondition<SPACE_DIM>::GaussianAngularBoundaryCondition(do
       mAmplitude(amplitude),
       mCentreAngle(centreAngle),
       mSigma(sigma),
-      mCentre(zero_vector<double>(SPACE_DIM))
+      mCentre(zero_vector<double>(SPACE_DIM)),
+      mUseAxialProfile(false),
+      mAxialCentre(0.0),
+      mAxialSigma(1.0)
 {
     assert(sigma > 0.0);
 }
@@ -57,6 +60,22 @@ template<unsigned SPACE_DIM>
 void GaussianAngularBoundaryCondition<SPACE_DIM>::SetCentre(const c_vector<double, SPACE_DIM>& rCentre)
 {
     mCentre = rCentre;
+}
+
+template<unsigned SPACE_DIM>
+void GaussianAngularBoundaryCondition<SPACE_DIM>::SetAxialProfile(double axialCentre, double axialSigma)
+{
+    if (SPACE_DIM != 3)
+    {
+        EXCEPTION("An axial profile is only valid in 3D");
+    }
+    if (axialSigma <= 0.0)
+    {
+        EXCEPTION("Axial standard deviation must be positive");
+    }
+    mUseAxialProfile = true;
+    mAxialCentre = axialCentre;
+    mAxialSigma = axialSigma;
 }
 
 template<unsigned SPACE_DIM>
@@ -69,7 +88,17 @@ double GaussianAngularBoundaryCondition<SPACE_DIM>::GetValue(const ChastePoint<S
         // Wrap the angular difference to [-pi, pi] so the condition is periodic
         double d_theta = atan2(sin(theta - mCentreAngle), cos(theta - mCentreAngle));
 
-        return mAmplitude * exp(-d_theta*d_theta / (2.0*mSigma*mSigma));
+        double value = mAmplitude * exp(-d_theta*d_theta / (2.0*mSigma*mSigma));
+
+        if constexpr (SPACE_DIM == 3)
+        {
+            if (mUseAxialProfile)
+            {
+                double d_z = rX[2] - mAxialCentre;
+                value *= exp(-d_z*d_z / (2.0*mAxialSigma*mAxialSigma));
+            }
+        }
+        return value;
     }
     else
     {

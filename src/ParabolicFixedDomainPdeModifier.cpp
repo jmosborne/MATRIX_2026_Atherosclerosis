@@ -36,6 +36,7 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "ParabolicFixedDomainPdeModifier.hpp"
 
 #include <cfloat>
+#include <set>
 
 template<unsigned DIM>
 ParabolicFixedDomainPdeModifier<DIM>::ParabolicFixedDomainPdeModifier(boost::shared_ptr<AbstractLinearPde<DIM,DIM> > pPde,
@@ -53,6 +54,8 @@ ParabolicFixedDomainPdeModifier<DIM>::ParabolicFixedDomainPdeModifier(boost::sha
       mIsInnerNeumannBoundaryCondition(false),
       mpOuterBoundaryCondition(pBoundaryCondition),
       mIsOuterNeumannBoundaryCondition(false),
+      mpEndBoundaryCondition(),
+      mIsEndNeumannBoundaryCondition(true),
       mDomainCentre(zero_vector<double>(DIM)),
       mEmptyPopulationInitialCondition(0.0)
 {
@@ -92,6 +95,25 @@ void ParabolicFixedDomainPdeModifier<DIM>::SetOuterBoundaryCondition(boost::shar
     mUseSeparateBoundaryConditions = true;
     mpOuterBoundaryCondition = pBoundaryCondition;
     mIsOuterNeumannBoundaryCondition = isNeumannBoundaryCondition;
+}
+
+template<unsigned DIM>
+void ParabolicFixedDomainPdeModifier<DIM>::SetEndBoundaryCondition(boost::shared_ptr<AbstractBoundaryCondition<DIM> > pBoundaryCondition,
+                                                                   bool isNeumannBoundaryCondition)
+{
+    mpEndBoundaryCondition = pBoundaryCondition;
+    mIsEndNeumannBoundaryCondition = isNeumannBoundaryCondition;
+}
+
+template<unsigned DIM>
+double ParabolicFixedDomainPdeModifier<DIM>::GetRadialDistance(const c_vector<double, DIM>& rLocation) const
+{
+    c_vector<double, DIM> displacement = rLocation - mDomainCentre;
+    if constexpr (DIM == 3)
+    {
+        displacement[2] = 0.0; // distance from the axis (parallel to z)
+    }
+    return norm_2(displacement);
 }
 
 template<unsigned DIM>
@@ -151,8 +173,58 @@ std::shared_ptr<BoundaryConditionsContainer<DIM,DIM,1> > ParabolicFixedDomainPde
     std::shared_ptr<BoundaryConditionsContainer<DIM,DIM,1> > p_bcc(new BoundaryConditionsContainer<DIM,DIM,1>(false));
 
     /*
-     * Classify the boundary as inner/outer by distance from the domain centre,
-     * split at the mid-radius of the boundary nodes.
+     * In 3D, identify the end-cap boundary elements: those whose nodes all lie in
+     * the plane of minimum, or all in the plane of maximum, z of the boundary.
+     */
+    double min_z = DBL_MAX;
+    double max_z = -DBL_MAX;
+    if constexpr (DIM == 3)
+    {
+        for (auto node_iter = this->mpFeMesh->GetBoundaryNodeIteratorBegin();
+             node_iter != this->mpFeMesh->GetBoundaryNodeIteratorEnd();
+             ++node_iter)
+        {
+            min_z = std::min(min_z, (*node_iter)->rGetLocation()[DIM-1]);
+            max_z = std::max(max_z, (*node_iter)->rGetLocation()[DIM-1]);
+        }
+    }
+    const double z_tolerance = 1e-8*std::max(1.0, max_z - min_z);
+
+    auto is_end_element = [&](BoundaryElement<DIM-1,DIM>* pElement) -> bool
+    {
+        if constexpr (DIM != 3)
+        {
+            return false;
+        }
+        bool all_at_min = true;
+        bool all_at_max = true;
+        for (unsigned i=0; i<pElement->GetNumNodes(); i++)
+        {
+            double z = pElement->GetNode(i)->rGetLocation()[DIM-1];
+            all_at_min = all_at_min && (fabs(z - min_z) < z_tolerance);
+            all_at_max = all_at_max && (fabs(z - max_z) < z_tolerance);
+        }
+        return all_at_min || all_at_max;
+    };
+
+    // Nodes on the inner/outer (lateral) surfaces, i.e. on any non-end boundary element
+    std::set<unsigned> lateral_nodes;
+    for (auto elem_iter = this->mpFeMesh->GetBoundaryElementIteratorBegin();
+         elem_iter != this->mpFeMesh->GetBoundaryElementIteratorEnd();
+         ++elem_iter)
+    {
+        if (!is_end_element(*elem_iter))
+        {
+            for (unsigned i=0; i<(*elem_iter)->GetNumNodes(); i++)
+            {
+                lateral_nodes.insert((*elem_iter)->GetNodeGlobalIndex(i));
+            }
+        }
+    }
+
+    /*
+     * Classify the lateral boundary as inner/outer by radial distance from the
+     * domain centre, split at the mid-radius of the lateral boundary nodes.
      */
     double min_radius = DBL_MAX;
     double max_radius = 0.0;
@@ -160,9 +232,12 @@ std::shared_ptr<BoundaryConditionsContainer<DIM,DIM,1> > ParabolicFixedDomainPde
          node_iter != this->mpFeMesh->GetBoundaryNodeIteratorEnd();
          ++node_iter)
     {
-        double radius = norm_2((*node_iter)->rGetLocation() - mDomainCentre);
-        min_radius = std::min(min_radius, radius);
-        max_radius = std::max(max_radius, radius);
+        if (lateral_nodes.count((*node_iter)->GetIndex()) > 0)
+        {
+            double radius = GetRadialDistance((*node_iter)->rGetLocation());
+            min_radius = std::min(min_radius, radius);
+            max_radius = std::max(max_radius, radius);
+        }
     }
     double threshold_radius = 0.5*(min_radius + max_radius);
 
@@ -171,37 +246,55 @@ std::shared_ptr<BoundaryConditionsContainer<DIM,DIM,1> > ParabolicFixedDomainPde
          node_iter != this->mpFeMesh->GetBoundaryNodeIteratorEnd();
          ++node_iter)
     {
-        double radius = norm_2((*node_iter)->rGetLocation() - mDomainCentre);
-        bool is_inner = (radius < threshold_radius);
+        boost::shared_ptr<AbstractBoundaryCondition<DIM> > p_bc;
+        bool is_neumann;
+        if (lateral_nodes.count((*node_iter)->GetIndex()) > 0)
+        {
+            bool is_inner = (GetRadialDistance((*node_iter)->rGetLocation()) < threshold_radius);
+            is_neumann = is_inner ? mIsInnerNeumannBoundaryCondition : mIsOuterNeumannBoundaryCondition;
+            p_bc = is_inner ? mpInnerBoundaryCondition : mpOuterBoundaryCondition;
+        }
+        else // interior of an end cap
+        {
+            is_neumann = mIsEndNeumannBoundaryCondition;
+            p_bc = mpEndBoundaryCondition;
+        }
 
-        bool is_neumann = is_inner ? mIsInnerNeumannBoundaryCondition : mIsOuterNeumannBoundaryCondition;
-        boost::shared_ptr<AbstractBoundaryCondition<DIM> > p_bc = is_inner ? mpInnerBoundaryCondition : mpOuterBoundaryCondition;
-
-        if (!is_neumann)
+        if (!is_neumann && p_bc)
         {
             p_bcc->AddDirichletBoundaryCondition(*node_iter, p_bc.get());
             this->mIsDirichletBoundaryNode[(*node_iter)->GetIndex()] = 1.0;
         }
     }
 
-    // Impose any Neumann conditions on boundary elements
+    // Impose any Neumann conditions on boundary elements (no condition means zero flux)
     for (auto elem_iter = this->mpFeMesh->GetBoundaryElementIteratorBegin();
          elem_iter != this->mpFeMesh->GetBoundaryElementIteratorEnd();
          ++elem_iter)
     {
-        // Classify the boundary element by the mean radius of its nodes
-        double mean_radius = 0.0;
-        for (unsigned i=0; i<DIM; i++)
+        boost::shared_ptr<AbstractBoundaryCondition<DIM> > p_bc;
+        bool is_neumann;
+        if (is_end_element(*elem_iter))
         {
-            mean_radius += norm_2((*elem_iter)->GetNode(i)->rGetLocation() - mDomainCentre);
+            is_neumann = mIsEndNeumannBoundaryCondition;
+            p_bc = mpEndBoundaryCondition;
         }
-        mean_radius /= DIM;
-        bool is_inner = (mean_radius < threshold_radius);
+        else
+        {
+            // Classify the boundary element by the mean radial distance of its nodes
+            double mean_radius = 0.0;
+            for (unsigned i=0; i<DIM; i++)
+            {
+                mean_radius += GetRadialDistance((*elem_iter)->GetNode(i)->rGetLocation());
+            }
+            mean_radius /= DIM;
+            bool is_inner = (mean_radius < threshold_radius);
 
-        bool is_neumann = is_inner ? mIsInnerNeumannBoundaryCondition : mIsOuterNeumannBoundaryCondition;
-        boost::shared_ptr<AbstractBoundaryCondition<DIM> > p_bc = is_inner ? mpInnerBoundaryCondition : mpOuterBoundaryCondition;
+            is_neumann = is_inner ? mIsInnerNeumannBoundaryCondition : mIsOuterNeumannBoundaryCondition;
+            p_bc = is_inner ? mpInnerBoundaryCondition : mpOuterBoundaryCondition;
+        }
 
-        if (is_neumann)
+        if (is_neumann && p_bc)
         {
             p_bcc->AddNeumannBoundaryCondition(*elem_iter, p_bc.get());
         }

@@ -2,6 +2,7 @@
 #define TESTNODEBASEDPDEANNULARDOMAIN_ATHEROSCLEROSIS_HPP_
 
 #include <cxxtest/TestSuite.h>
+#include <cfloat>
 
 #include "AbstractCellBasedTestSuite.hpp"
 #include "FakePetscSetup.hpp"
@@ -30,7 +31,7 @@
 class TestNodeBasedPdeAnnularDomain_Atherosclerosis : public AbstractCellBasedTestSuite
 {
 public:
-    void TestNodeBasedPdeWithZeroDirichletOnAnnulusBoundaries()
+    void TestNodeBasedPdeWithFluxOnInnerAnnulusBoundary()
     {
         EXIT_IF_PARALLEL;
 
@@ -129,16 +130,21 @@ public:
         p_pde_modifier->SetDependentVariableName("concentration");
         p_pde_modifier->SetOutputGradient(true); // needed by CellDataChemotacticForce
 
-        // Non-zero Dirichlet on the inner boundary: a Gaussian in theta
-        // (amplitude 1, centred at theta = 0, sd 0.5 rad), and zero-flux
-        // Neumann on the outer boundary
+        /*
+         * Non-zero Neumann (flux) condition on the inner boundary: a Gaussian in
+         * theta (amplitude 1, centred at theta = 0, sd 0.5 rad), and zero-flux
+         * Neumann on the outer boundary. In Chaste the Neumann value is
+         * D*grad(u).n with n the outward normal of the domain (pointing towards
+         * the origin on the inner boundary), so a positive value is an influx
+         * into the annulus.
+         */
         double bc_amplitude = 1.0;
         double bc_centre_angle = 0.0;
         double bc_sigma = 0.5;
         MAKE_PTR_ARGS(GaussianAngularBoundaryCondition<2>, p_gaussian_bc,
                       (bc_amplitude, bc_centre_angle, bc_sigma));
         MAKE_PTR_ARGS(ConstBoundaryCondition<2>, p_zero_flux_bc, (0.0));
-        p_pde_modifier->SetInnerBoundaryCondition(p_gaussian_bc, false);
+        p_pde_modifier->SetInnerBoundaryCondition(p_gaussian_bc, true);
         p_pde_modifier->SetOuterBoundaryCondition(p_zero_flux_bc, true);
 
         /*
@@ -154,7 +160,9 @@ public:
         MAKE_PTR_ARGS(AngularWeightedCellInsertionModifier<2>, p_insertion_modifier,
                       (p_gaussian_bc, insertion_radius, insertion_rate));
         p_insertion_modifier->SetCentre(circle_centre);
-        p_insertion_modifier->SetMinimumSeparation(0.5);
+        // Always insert, even on top of existing cells (the repulsion force then
+        // pushes them apart; it grows only logarithmically with overlap)
+        p_insertion_modifier->SetMinimumSeparation(0.001);
         p_insertion_modifier->SetTemplateCell(p_template_cell);
         simulator.AddSimulationModifier(p_insertion_modifier);
 
@@ -164,6 +172,11 @@ public:
 
         simulator.Solve();
 
+
+
+
+
+        
         // New cells have been inserted on the inner boundary
         unsigned num_inserted = p_insertion_modifier->GetNumCellsInserted();
         TS_ASSERT_LESS_THAN(0u, num_inserted);
@@ -178,30 +191,42 @@ public:
             TS_ASSERT_LESS_THAN_EQUALS(4.49, radius);
         }
 
-        // The Gaussian-in-theta Dirichlet condition holds on the internal boundary
-        // of the annulus. The outer (zero-flux Neumann) boundary is supplied only by
-        // diffusion from the inner boundary, less uptake by cells, so the solution
-        // there lies between 0 and the peak boundary value
+        /*
+         * With flux in through the inner boundary, zero flux through the outer
+         * boundary and uptake by cells, the solution is non-negative, and on the
+         * inner boundary it is highest where the influx peaks (theta = 0) and
+         * lowest opposite it (theta = pi).
+         */
         ReplicatableVector solution_repl(p_pde_modifier->GetSolution());
+        double min_abs_theta = DBL_MAX;
+        double max_abs_theta = 0.0;
+        double solution_near_peak = 0.0;
+        double solution_opposite_peak = 0.0;
         for (TetrahedralMesh<2,2>::BoundaryNodeIterator node_iter = fe_mesh.GetBoundaryNodeIteratorBegin();
              node_iter != fe_mesh.GetBoundaryNodeIteratorEnd();
              ++node_iter)
         {
             c_vector<double,2> node_location = (*node_iter)->rGetLocation();
-            double node_radius = norm_2(node_location);
             double solution_at_node = solution_repl[(*node_iter)->GetIndex()];
-            if (node_radius < 6.0) // inner boundary (r = 4)
+            TS_ASSERT_LESS_THAN_EQUALS(-1e-12, solution_at_node);
+
+            if (norm_2(node_location) < 6.0) // inner boundary (r = 4)
             {
-                double theta = atan2(node_location[1], node_location[0]);
-                double expected = bc_amplitude*exp(-theta*theta/(2.0*bc_sigma*bc_sigma));
-                TS_ASSERT_DELTA(solution_at_node, expected, 1e-9);
-            }
-            else // outer boundary (r = 10)
-            {
-                TS_ASSERT_LESS_THAN_EQUALS(-1e-12, solution_at_node);
-                TS_ASSERT_LESS_THAN(solution_at_node, bc_amplitude);
+                double abs_theta = fabs(atan2(node_location[1], node_location[0]));
+                if (abs_theta < min_abs_theta)
+                {
+                    min_abs_theta = abs_theta;
+                    solution_near_peak = solution_at_node;
+                }
+                if (abs_theta > max_abs_theta)
+                {
+                    max_abs_theta = abs_theta;
+                    solution_opposite_peak = solution_at_node;
+                }
             }
         }
+        TS_ASSERT_LESS_THAN(solution_opposite_peak, solution_near_peak);
+        TS_ASSERT_LESS_THAN(0.0, solution_near_peak);
 
         // The solution is non-trivial in the interior and has been passed to the cells
         bool some_cell_has_positive_concentration = false;

@@ -56,10 +56,18 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  * Alternatively, separate boundary conditions may be set on the "inner" and "outer"
  * boundaries using SetInnerBoundaryCondition() and SetOuterBoundaryCondition(), each
  * of which may independently be Dirichlet or Neumann. Boundary nodes/elements are
- * classified as inner or outer according to their distance from the domain centre
- * (settable via SetDomainCentre(), defaults to the origin), split at the mid-radius
- * of the boundary. If both setters are left uncalled, the constructor behaviour
- * (Dirichlet everywhere) is retained.
+ * classified as inner or outer according to their radial distance from the domain
+ * centre (settable via SetDomainCentre(), defaults to the origin), split at the
+ * mid-radius of the boundary. If both setters are left uncalled, the constructor
+ * behaviour (Dirichlet everywhere) is retained.
+ *
+ * In 3D the domain is taken to be a cylindrical annulus with its axis parallel to
+ * the z axis through the domain centre: radial distance is measured in the x-y
+ * plane, and the flat end caps (boundary faces lying in the planes of minimum and
+ * maximum z of the boundary) form a third, "end", boundary. By default the end
+ * caps have a zero-flux condition; this may be changed with SetEndBoundaryCondition().
+ * Nodes on the rims, shared by an end cap and the inner/outer surface, are treated
+ * as inner/outer nodes.
  *
  * Notes:
  *  - The supplied mesh is NOT deleted by this class; it must outlive the modifier.
@@ -93,6 +101,12 @@ private:
     /** Whether the outer boundary condition is Neumann (false corresponds to Dirichlet). */
     bool mIsOuterNeumannBoundaryCondition;
 
+    /** Boundary condition imposed on the end caps in 3D (null, the default, means zero flux). */
+    boost::shared_ptr<AbstractBoundaryCondition<DIM> > mpEndBoundaryCondition;
+
+    /** Whether the end boundary condition is Neumann (false corresponds to Dirichlet). */
+    bool mIsEndNeumannBoundaryCondition;
+
     /** Centre from which boundary nodes/elements are classified as inner or outer. Defaults to the origin. */
     c_vector<double, DIM> mDomainCentre;
 
@@ -124,6 +138,13 @@ private:
         }
         archive & mEmptyPopulationInitialCondition;
     }
+
+    /**
+     * @param rLocation a location
+     * @return the radial distance of the location from the domain centre: the full
+     *     distance in 1D/2D, and the distance in the x-y plane (from the axis) in 3D
+     */
+    double GetRadialDistance(const c_vector<double, DIM>& rLocation) const;
 
 public:
 
@@ -175,6 +196,17 @@ public:
      */
     void SetOuterBoundaryCondition(boost::shared_ptr<AbstractBoundaryCondition<DIM> > pBoundaryCondition,
                                    bool isNeumannBoundaryCondition);
+
+    /**
+     * Set the boundary condition to impose on the end caps of a 3D cylindrical
+     * annulus (ignored in 1D/2D). If not called, the end caps have zero flux.
+     * Only used in separate inner/outer boundary condition mode.
+     *
+     * @param pBoundaryCondition the boundary condition object
+     * @param isNeumannBoundaryCondition whether the condition is Neumann (false for Dirichlet)
+     */
+    void SetEndBoundaryCondition(boost::shared_ptr<AbstractBoundaryCondition<DIM> > pBoundaryCondition,
+                                 bool isNeumannBoundaryCondition);
 
     /**
      * Set the centre used to classify boundary nodes/elements as inner or outer.

@@ -60,6 +60,10 @@ AngularWeightedCellInsertionModifier<DIM>::AngularWeightedCellInsertionModifier(
       mCentre(zero_vector<double>(DIM)),
       mMinimumSeparation(0.5),
       mNumAngularBins(720),
+      mUseAxialRange(false),
+      mMinZ(0.0),
+      mMaxZ(0.0),
+      mNumAxialBins(1),
       mNumCellsInserted(0),
       mNumInsertionsSkipped(0)
 {
@@ -107,6 +111,24 @@ void AngularWeightedCellInsertionModifier<DIM>::SetTemplateCell(CellPtr pTemplat
 }
 
 template<unsigned DIM>
+void AngularWeightedCellInsertionModifier<DIM>::SetAxialRange(double minZ, double maxZ, unsigned numAxialBins)
+{
+    if (DIM != 3)
+    {
+        EXCEPTION("SetAxialRange() is only valid in 3D");
+    }
+    if (maxZ < minZ || numAxialBins == 0)
+    {
+        EXCEPTION("Axial range must have maxZ >= minZ and a positive number of bins");
+    }
+    mUseAxialRange = true;
+    mMinZ = minZ;
+    mMaxZ = maxZ;
+    mNumAxialBins = numAxialBins;
+    mCumulativeWeights.clear();
+}
+
+template<unsigned DIM>
 unsigned AngularWeightedCellInsertionModifier<DIM>::GetNumCellsInserted() const
 {
     return mNumCellsInserted;
@@ -119,13 +141,20 @@ unsigned AngularWeightedCellInsertionModifier<DIM>::GetNumInsertionsSkipped() co
 }
 
 template<unsigned DIM>
-c_vector<double, DIM> AngularWeightedCellInsertionModifier<DIM>::GetLocationOnCircle(double theta) const
+c_vector<double, DIM> AngularWeightedCellInsertionModifier<DIM>::GetLocationOnSurface(double theta, double z) const
 {
     c_vector<double, DIM> location = mCentre;
     if constexpr (DIM >= 2)
     {
         location[0] += mInsertionRadius*cos(theta);
         location[1] += mInsertionRadius*sin(theta);
+    }
+    if constexpr (DIM == 3)
+    {
+        if (mUseAxialRange)
+        {
+            location[2] = z;
+        }
     }
     return location;
 }
@@ -138,46 +167,61 @@ void AngularWeightedCellInsertionModifier<DIM>::BuildCumulativeWeights()
         EXCEPTION("No weight function has been supplied to AngularWeightedCellInsertionModifier");
     }
 
-    mCumulativeWeights.assign(mNumAngularBins, 0.0);
-    double bin_width = 2.0*M_PI/mNumAngularBins;
+    // Bins are indexed by axial_bin*mNumAngularBins + angular_bin; all have equal area
+    unsigned num_bins = mNumAngularBins*mNumAxialBins;
+    mCumulativeWeights.assign(num_bins, 0.0);
+    double angular_bin_width = 2.0*M_PI/mNumAngularBins;
+    double axial_bin_width = (mMaxZ - mMinZ)/mNumAxialBins;
     double total = 0.0;
-    for (unsigned i=0; i<mNumAngularBins; i++)
+    for (unsigned k=0; k<mNumAxialBins; k++)
     {
-        // Evaluate the weight at the bin midpoint
-        double theta = -M_PI + (i + 0.5)*bin_width;
-        ChastePoint<DIM> point(GetLocationOnCircle(theta));
-        double weight = mpWeightFunction->GetValue(point);
-        if (weight < 0.0)
+        double z = mMinZ + (k + 0.5)*axial_bin_width;
+        for (unsigned i=0; i<mNumAngularBins; i++)
         {
-            EXCEPTION("Weight function must be non-negative on the insertion circle");
+            // Evaluate the weight at the bin midpoint
+            double theta = -M_PI + (i + 0.5)*angular_bin_width;
+            ChastePoint<DIM> point(GetLocationOnSurface(theta, z));
+            double weight = mpWeightFunction->GetValue(point);
+            if (weight < 0.0)
+            {
+                EXCEPTION("Weight function must be non-negative on the insertion surface");
+            }
+            total += weight;
+            mCumulativeWeights[k*mNumAngularBins + i] = total;
         }
-        total += weight;
-        mCumulativeWeights[i] = total;
     }
     if (total <= 0.0)
     {
-        EXCEPTION("Weight function is zero everywhere on the insertion circle");
+        EXCEPTION("Weight function is zero everywhere on the insertion surface");
     }
-    for (unsigned i=0; i<mNumAngularBins; i++)
+    for (double& r_weight : mCumulativeWeights)
     {
-        mCumulativeWeights[i] /= total;
+        r_weight /= total;
     }
     mCumulativeWeights.back() = 1.0;
 }
 
 template<unsigned DIM>
-double AngularWeightedCellInsertionModifier<DIM>::SampleAngle() const
+c_vector<double, DIM> AngularWeightedCellInsertionModifier<DIM>::SampleLocation() const
 {
-    assert(mCumulativeWeights.size() == mNumAngularBins);
+    unsigned num_bins = mNumAngularBins*mNumAxialBins;
+    assert(mCumulativeWeights.size() == num_bins);
     RandomNumberGenerator* p_gen = RandomNumberGenerator::Instance();
 
-    // Inverse transform: pick a bin, then a uniform angle within it
+    // Inverse transform: pick a bin, then a uniform position within it
     double u = p_gen->ranf();
     unsigned bin = std::upper_bound(mCumulativeWeights.begin(), mCumulativeWeights.end(), u) - mCumulativeWeights.begin();
-    bin = std::min(bin, mNumAngularBins - 1);
+    bin = std::min(bin, num_bins - 1);
+    unsigned angular_bin = bin % mNumAngularBins;
+    unsigned axial_bin = bin / mNumAngularBins;
 
-    double bin_width = 2.0*M_PI/mNumAngularBins;
-    return -M_PI + (bin + p_gen->ranf())*bin_width;
+    double theta = -M_PI + (angular_bin + p_gen->ranf())*2.0*M_PI/mNumAngularBins;
+    double z = 0.0;
+    if (mUseAxialRange)
+    {
+        z = mMinZ + (axial_bin + p_gen->ranf())*(mMaxZ - mMinZ)/mNumAxialBins;
+    }
+    return GetLocationOnSurface(theta, z);
 }
 
 template<unsigned DIM>
@@ -212,7 +256,7 @@ void AngularWeightedCellInsertionModifier<DIM>::UpdateAtEndOfTimeStep(AbstractCe
 
     for (unsigned i=0; i<num_insertions; i++)
     {
-        if (InsertCell(rCellPopulation, GetLocationOnCircle(SampleAngle())))
+        if (InsertCell(rCellPopulation, SampleLocation()))
         {
             mNumCellsInserted++;
         }
@@ -308,6 +352,13 @@ void AngularWeightedCellInsertionModifier<DIM>::OutputSimulationModifierParamete
     *rParamsFile << "\t\t\t<InsertionRate>" << mInsertionRate << "</InsertionRate>\n";
     *rParamsFile << "\t\t\t<MinimumSeparation>" << mMinimumSeparation << "</MinimumSeparation>\n";
     *rParamsFile << "\t\t\t<NumAngularBins>" << mNumAngularBins << "</NumAngularBins>\n";
+    *rParamsFile << "\t\t\t<UseAxialRange>" << mUseAxialRange << "</UseAxialRange>\n";
+    if (mUseAxialRange)
+    {
+        *rParamsFile << "\t\t\t<MinZ>" << mMinZ << "</MinZ>\n";
+        *rParamsFile << "\t\t\t<MaxZ>" << mMaxZ << "</MaxZ>\n";
+        *rParamsFile << "\t\t\t<NumAxialBins>" << mNumAxialBins << "</NumAxialBins>\n";
+    }
 
     // Call method on direct parent class
     AbstractCellBasedSimulationModifier<DIM,DIM>::OutputSimulationModifierParameters(rParamsFile);

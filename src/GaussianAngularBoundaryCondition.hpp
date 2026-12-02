@@ -50,6 +50,14 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  * where theta = atan2(y - cy, x - cx) and the angular difference is wrapped to
  * [-pi, pi], so the condition is periodic in theta.
  *
+ * In 3D an optional axial profile may be added with SetAxialProfile(), giving a
+ * patch localised in both theta and z:
+ *
+ *     u(theta, z) = amplitude * exp(-(theta - centreAngle)^2 / (2 sigma^2))
+ *                             * exp(-(z - axialCentre)^2 / (2 axialSigma^2))
+ *
+ * Without it, the condition is independent of z (a stripe along the axis).
+ *
  * Only valid for SPACE_DIM >= 2.
  */
 template<unsigned SPACE_DIM>
@@ -68,6 +76,15 @@ private:
 
     /** Spatial centre about which theta is measured (defaults to the origin). */
     c_vector<double, SPACE_DIM> mCentre;
+
+    /** Whether an axial (z) Gaussian profile is applied (3D only; default false). */
+    bool mUseAxialProfile;
+
+    /** Axial coordinate at which the axial profile is centred. */
+    double mAxialCentre;
+
+    /** Standard deviation of the axial profile. */
+    double mAxialSigma;
 
     /** Needed for serialization. */
     friend class boost::serialization::access;
@@ -88,6 +105,9 @@ private:
         {
             archive & mCentre[i];
         }
+        archive & mUseAxialProfile;
+        archive & mAxialCentre;
+        archive & mAxialSigma;
     }
 
 public:
@@ -109,6 +129,14 @@ public:
      * @param rCentre the spatial centre about which theta is measured
      */
     void SetCentre(const c_vector<double, SPACE_DIM>& rCentre);
+
+    /**
+     * Multiply the condition by a Gaussian in z (3D only).
+     *
+     * @param axialCentre axial coordinate at which the profile is centred
+     * @param axialSigma standard deviation of the profile (must be positive)
+     */
+    void SetAxialProfile(double axialCentre, double axialSigma);
 
     /**
      * @param rX The point at which this boundary condition is to be evaluated.
