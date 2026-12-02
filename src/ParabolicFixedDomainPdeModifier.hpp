@@ -67,6 +67,9 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *    appropriate cell population boundary condition should be used.
  *  - Moving the solution with the cells (SetMoveSolutionWithCells) is not supported,
  *    as it relies on regenerating a box mesh.
+ *  - The population may be empty at the start of the simulation (for example if
+ *    cells are added later by another modifier); in that case the initial
+ *    condition is the uniform value set by SetEmptyPopulationInitialCondition().
  *  - Archiving does not restore the FE mesh or the boundary condition objects; these
  *    must be re-supplied on load.
  */
@@ -93,6 +96,9 @@ private:
     /** Centre from which boundary nodes/elements are classified as inner or outer. Defaults to the origin. */
     c_vector<double, DIM> mDomainCentre;
 
+    /** Uniform initial condition used if the population is empty at the start (default 0.0). */
+    double mEmptyPopulationInitialCondition;
+
     /** Needed for serialization. */
     friend class boost::serialization::access;
     /**
@@ -116,6 +122,7 @@ private:
         {
             archive & mDomainCentre[i];
         }
+        archive & mEmptyPopulationInitialCondition;
     }
 
 public:
@@ -180,6 +187,27 @@ public:
      * @return mDomainCentre
      */
     const c_vector<double, DIM>& rGetDomainCentre() const;
+
+    /**
+     * Set the uniform initial condition used when the population is empty at the
+     * start of the simulation (otherwise the initial condition is taken from the
+     * cells' CellData, as in ParabolicBoxDomainPdeModifier).
+     *
+     * @param initialCondition the initial value of the solution
+     */
+    void SetEmptyPopulationInitialCondition(double initialCondition);
+
+    /**
+     * Overridden SetupSolve() method.
+     *
+     * As ParabolicBoxDomainPdeModifier::SetupSolve(), except that an empty
+     * population is allowed, in which case the solution is initialised to
+     * mEmptyPopulationInitialCondition.
+     *
+     * @param rCellPopulation reference to the cell population
+     * @param outputDirectory the output directory, relative to where Chaste output is stored
+     */
+    void SetupSolve(AbstractCellPopulation<DIM,DIM>& rCellPopulation, std::string outputDirectory) override;
 
     /**
      * Overridden ConstructBoundaryConditionsContainer() method.

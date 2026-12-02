@@ -53,7 +53,8 @@ ParabolicFixedDomainPdeModifier<DIM>::ParabolicFixedDomainPdeModifier(boost::sha
       mIsInnerNeumannBoundaryCondition(false),
       mpOuterBoundaryCondition(pBoundaryCondition),
       mIsOuterNeumannBoundaryCondition(false),
-      mDomainCentre(zero_vector<double>(DIM))
+      mDomainCentre(zero_vector<double>(DIM)),
+      mEmptyPopulationInitialCondition(0.0)
 {
     if (pFeMesh != nullptr)
     {
@@ -97,6 +98,39 @@ template<unsigned DIM>
 void ParabolicFixedDomainPdeModifier<DIM>::SetDomainCentre(const c_vector<double, DIM>& rDomainCentre)
 {
     mDomainCentre = rDomainCentre;
+}
+
+template<unsigned DIM>
+void ParabolicFixedDomainPdeModifier<DIM>::SetEmptyPopulationInitialCondition(double initialCondition)
+{
+    mEmptyPopulationInitialCondition = initialCondition;
+}
+
+template<unsigned DIM>
+void ParabolicFixedDomainPdeModifier<DIM>::SetupSolve(AbstractCellPopulation<DIM,DIM>& rCellPopulation, std::string outputDirectory)
+{
+    if (rCellPopulation.GetNumRealCells() > 0)
+    {
+        ParabolicBoxDomainPdeModifier<DIM>::SetupSolve(rCellPopulation, outputDirectory);
+        return;
+    }
+
+    /*
+     * The parent class reads the initial condition from the first cell, so cannot
+     * cope with an empty population. Instead use a uniform initial condition.
+     * (There are no cell locations to store for SetMoveSolutionWithCells, which
+     * is not supported by this class anyway.)
+     */
+    AbstractBoxDomainPdeModifier<DIM>::SetupSolve(rCellPopulation, outputDirectory);
+
+    if (this->mSolution)
+    {
+        PetscTools::Destroy(this->mSolution);
+    }
+    this->mSolution = PetscTools::CreateAndSetVec(this->mpFeMesh->GetNumNodes(), mEmptyPopulationInitialCondition);
+
+    // Output the initial conditions on FeMesh
+    this->UpdateAtEndOfOutputTimeStep(rCellPopulation);
 }
 
 template<unsigned DIM>
@@ -185,6 +219,7 @@ void ParabolicFixedDomainPdeModifier<DIM>::OutputSimulationModifierParameters(ou
         *rParamsFile << "\t\t\t<IsInnerNeumannBoundaryCondition>" << mIsInnerNeumannBoundaryCondition << "</IsInnerNeumannBoundaryCondition>\n";
         *rParamsFile << "\t\t\t<IsOuterNeumannBoundaryCondition>" << mIsOuterNeumannBoundaryCondition << "</IsOuterNeumannBoundaryCondition>\n";
     }
+    *rParamsFile << "\t\t\t<EmptyPopulationInitialCondition>" << mEmptyPopulationInitialCondition << "</EmptyPopulationInitialCondition>\n";
 
     // Call method on direct parent class
     ParabolicBoxDomainPdeModifier<DIM>::OutputSimulationModifierParameters(rParamsFile);

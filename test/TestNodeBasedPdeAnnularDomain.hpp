@@ -13,6 +13,7 @@
 #include "ParabolicFixedDomainPdeModifier.hpp"
 #include "CellDataChemotacticForce.hpp"
 #include "GaussianAngularBoundaryCondition.hpp"
+#include "AngularWeightedCellInsertionModifier.hpp"
 #include "SimpleLogarithmicRepulsionForce.hpp"
 #include "DiffusionForce.hpp"
 #include "DifferentiatedCellProliferativeType.hpp"
@@ -41,51 +42,33 @@ public:
         TetrahedralMesh<2,2> fe_mesh;
         fe_mesh.ConstructFromMeshReader(mesh_reader);
 
-        // Create cells on rings lying within the annulus
+        /*
+         * Start with no cells: all cells enter through the inner boundary via
+         * the AngularWeightedCellInsertionModifier set up below.
+         */
         std::vector<Node<2>*> nodes;
-        unsigned node_index = 0;
-        std::vector<double> ring_radii = {8.5};
-        for (double ring_radius : ring_radii)
-        {
-            unsigned num_cells_on_ring = static_cast<unsigned>(2.0*M_PI*ring_radius*0.5);
-            for (unsigned i=0; i<num_cells_on_ring-2; i++)
-            {
-                double theta = 2.0*M_PI*i/num_cells_on_ring;
-                nodes.push_back(new Node<2>(node_index, false, ring_radius*cos(theta), ring_radius*sin(theta)));
-                node_index++;
-            }
-        }
-
         NodesOnlyMesh<2> mesh;
         mesh.ConstructNodesWithoutMesh(nodes, 1.5);
 
         std::vector<CellPtr> cells;
-        MAKE_PTR(WildTypeCellMutationState, p_state);
-        MAKE_PTR(DifferentiatedCellProliferativeType, p_proliferative_type);
-
-        for (unsigned i=0; i<mesh.GetNumNodes(); i++)
-        {
-            UniformCellCycleModel* p_model = new UniformCellCycleModel();
-            p_model->SetDimension(2);
-
-            CellPtr p_cell(new Cell(p_state, p_model));
-            p_cell->SetCellProliferativeType(p_proliferative_type);
-            p_model->SetBirthTime(-1.0);
-            p_cell->GetCellData()->SetItem("concentration", 0.0);
-            // Initialise the gradient items used by the chemotactic force (the
-            // PDE modifier overwrites these at the end of each time step)
-            p_cell->GetCellData()->SetItem("concentration_grad_x", 0.0);
-            p_cell->GetCellData()->SetItem("concentration_grad_y", 0.0);
-            cells.push_back(p_cell);
-        }
-
         NodeBasedCellPopulation<2> population(mesh, cells);
 
-        for (unsigned i=0; i<population.GetNumNodes(); i++)
-        {
-            population.GetNode(i)->SetRadius(0.5);
-        }
- 
+        /*
+         * Template cell, copied (properties, cell data and cell-cycle model
+         * type) to create each inserted cell. It is not part of the population.
+         */
+        MAKE_PTR(WildTypeCellMutationState, p_state);
+        MAKE_PTR(DifferentiatedCellProliferativeType, p_proliferative_type);
+        UniformCellCycleModel* p_template_model = new UniformCellCycleModel();
+        p_template_model->SetDimension(2);
+        CellPtr p_template_cell(new Cell(p_state, p_template_model));
+        p_template_cell->SetCellProliferativeType(p_proliferative_type);
+        p_template_cell->GetCellData()->SetItem("concentration", 0.0);
+        // Initialise the gradient items used by the chemotactic force (the
+        // PDE modifier overwrites these at the end of each time step)
+        p_template_cell->GetCellData()->SetItem("concentration_grad_x", 0.0);
+        p_template_cell->GetCellData()->SetItem("concentration_grad_y", 0.0);
+
         OffLatticeSimulation<2> simulator(population);
         simulator.SetOutputDirectory("TestNodeBasedPdeAnnularDomain_Atherosclerosis");
         simulator.SetDt(1.0/200.0);
@@ -122,10 +105,16 @@ public:
                       (&population, circle_centre, 4.5, false));
         simulator.AddCellPopulationBoundaryCondition(p_inner_boundary);
 
-        // Set up the PDE on the annular domain with zero Dirichlet conditions
-        // on both the internal and external boundaries
-        double constantSourceCoefficient = 0.1;
-        double linearSourceCoefficient = 0.0;
+        /*
+         * Set up the PDE on the annular domain. Cells take up the substance
+         * (rather than secreting it) with first-order kinetics: the source term
+         * is (linearSourceCoefficient*u + constantSourceCoefficient)*cell density,
+         * so a negative linear coefficient gives uptake at rate 0.1*u per cell,
+         * which cannot drive the concentration negative. The only supply of the
+         * substance is the inner boundary condition below.
+         */
+        double constantSourceCoefficient = 0.0;
+        double linearSourceCoefficient = -0.1;
         double diffusionCoefficient = 1.0;
         double duDtCoefficient = 1.0;
         bool scaleByCellVolume = false;
@@ -152,9 +141,33 @@ public:
         p_pde_modifier->SetInnerBoundaryCondition(p_gaussian_bc, false);
         p_pde_modifier->SetOuterBoundaryCondition(p_zero_flux_bc, true);
 
+        /*
+         * Insert new cells on the inner boundary of the cell region (r = 4.5),
+         * with angular positions weighted by the same Gaussian in theta as the
+         * inner PDE boundary condition. On average insertion_rate cells are
+         * added per unit time; each new cell is a copy of the template cell.
+         * This is added before the PDE modifier so that new cells are given
+         * PDE values in the step in which they are inserted.
+         */
+        double insertion_radius = 4.5;
+        double insertion_rate = 0.5;
+        MAKE_PTR_ARGS(AngularWeightedCellInsertionModifier<2>, p_insertion_modifier,
+                      (p_gaussian_bc, insertion_radius, insertion_rate));
+        p_insertion_modifier->SetCentre(circle_centre);
+        p_insertion_modifier->SetMinimumSeparation(0.5);
+        p_insertion_modifier->SetTemplateCell(p_template_cell);
+        simulator.AddSimulationModifier(p_insertion_modifier);
+
         simulator.AddSimulationModifier(p_pde_modifier);
 
+        TS_ASSERT_EQUALS(population.GetNumRealCells(), 0u);
+
         simulator.Solve();
+
+        // New cells have been inserted on the inner boundary
+        unsigned num_inserted = p_insertion_modifier->GetNumCellsInserted();
+        TS_ASSERT_LESS_THAN(0u, num_inserted);
+        TS_ASSERT_EQUALS(population.GetNumRealCells(), num_inserted);
 
         // Cells remain within the annulus
         for (unsigned i=0; i<population.GetNumNodes(); i++)
@@ -166,8 +179,9 @@ public:
         }
 
         // The Gaussian-in-theta Dirichlet condition holds on the internal boundary
-        // of the annulus, while the outer (zero-flux Neumann) boundary is free, so
-        // with a positive source the solution there is positive
+        // of the annulus. The outer (zero-flux Neumann) boundary is supplied only by
+        // diffusion from the inner boundary, less uptake by cells, so the solution
+        // there lies between 0 and the peak boundary value
         ReplicatableVector solution_repl(p_pde_modifier->GetSolution());
         for (TetrahedralMesh<2,2>::BoundaryNodeIterator node_iter = fe_mesh.GetBoundaryNodeIteratorBegin();
              node_iter != fe_mesh.GetBoundaryNodeIteratorEnd();
@@ -184,7 +198,8 @@ public:
             }
             else // outer boundary (r = 10)
             {
-                TS_ASSERT_LESS_THAN(0.0, solution_at_node);
+                TS_ASSERT_LESS_THAN_EQUALS(-1e-12, solution_at_node);
+                TS_ASSERT_LESS_THAN(solution_at_node, bc_amplitude);
             }
         }
 
