@@ -2,7 +2,7 @@
 """Generate a quality Delaunay mesh of a circular annulus in Triangle format
 (.node/.ele/.edge) for use with Chaste's TrianglesMeshReader.
 
-The annulus geometry (inner radius 4.0, outer radius 10.0) is defined as a
+The annulus geometry (by default inner radius 4.0, outer radius 10.0) is defined as a
 PSLG (.poly file): points and segments on the two boundary circles plus a hole
 marker at the origin. Shewchuk's Triangle (Ubuntu package: triangle-bin) is
 then invoked to produce a conforming constrained Delaunay triangulation with
@@ -12,20 +12,31 @@ The outputs are post-processed into the convention used by Chaste's
 mesh/test/data/annuli meshes: zero-based indices, no attribute/marker columns,
 and an .edge file containing only the boundary edges.
 
-Usage: python3 generate_annulus.py
+Usage: python3 generate_annulus.py [--inner R] [--outer R] [--n-inner N]
+                                   [--n-outer N] [--max-area A]
+  e.g. python3 generate_annulus.py --inner 30 --outer 50 --n-inner 94 --n-outer 157 --max-area 2.0
 Requires: the `triangle` executable on PATH (apt install triangle-bin)
 """
+import argparse
 import math
 import os
 import subprocess
 
-R_INNER = 4.0
-R_OUTER = 10.0
-N_INNER = 40        # boundary points on the inner circle
-N_OUTER = 100       # boundary points on the outer circle
+parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+parser.add_argument("--inner", type=float, default=4.0, help="inner radius")
+parser.add_argument("--outer", type=float, default=10.0, help="outer radius")
+parser.add_argument("--n-inner", type=int, default=40, help="boundary points on the inner circle")
+parser.add_argument("--n-outer", type=int, default=100, help="boundary points on the outer circle")
+parser.add_argument("--max-area", type=float, default=0.15, help="maximum triangle area")
+args = parser.parse_args()
+
+R_INNER = args.inner
+R_OUTER = args.outer
+N_INNER = args.n_inner
+N_OUTER = args.n_outer
 MIN_ANGLE = 30.0    # quality constraint (degrees)
-MAX_AREA = 0.15     # maximum triangle area (~0.6 edge length)
-BASENAME = "circular_annulus_inner4_outer10"
+MAX_AREA = args.max_area
+BASENAME = f"circular_annulus_inner{R_INNER:g}_outer{R_OUTER:g}"
 
 # Define the PSLG: boundary points and segments of both circles, and a hole
 points = []
