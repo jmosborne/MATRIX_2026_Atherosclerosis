@@ -42,6 +42,9 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "ParabolicBoxDomainPdeModifier.hpp"
 #include "TetrahedralMesh.hpp"
 
+#include <set>
+#include <vector>
+
 /**
  * A modifier class in which a linear parabolic PDE coupled to a cell-based simulation
  * is solved on a fixed, arbitrary (user-supplied) finite element mesh.
@@ -146,6 +149,37 @@ private:
      */
     double GetRadialDistance(const c_vector<double, DIM>& rLocation) const;
 
+    /**
+     * Work out the geometry used to classify the boundary of the FE mesh into
+     * inner, outer and (in 3D) end-cap parts.
+     *
+     * @param rMinZ filled in with the minimum z of the boundary nodes (3D only)
+     * @param rMaxZ filled in with the maximum z of the boundary nodes (3D only)
+     * @param rThresholdRadius filled in with the radius separating inner from outer
+     *     (the mid-radius of the lateral boundary nodes)
+     * @param rLateralNodes filled in with the indices of nodes on the inner/outer
+     *     (lateral) surfaces, i.e. on any boundary element that is not an end cap
+     */
+    void ClassifyBoundary(double& rMinZ, double& rMaxZ, double& rThresholdRadius,
+                          std::set<unsigned>& rLateralNodes) const;
+
+    /**
+     * @param pElement a boundary element
+     * @param minZ the minimum z of the boundary nodes (from ClassifyBoundary())
+     * @param maxZ the maximum z of the boundary nodes (from ClassifyBoundary())
+     * @return whether the element lies on an end cap (in 3D: all its nodes are at
+     *     the minimum, or all at the maximum, z); always false in 1D/2D
+     */
+    bool IsEndBoundaryElement(const BoundaryElement<DIM-1,DIM>* pElement, double minZ, double maxZ) const;
+
+    /**
+     * @param pElement a boundary element that is not an end cap
+     * @param thresholdRadius the radius separating inner from outer (from ClassifyBoundary())
+     * @return whether the element is on the inner boundary (by the mean radial
+     *     distance of its nodes)
+     */
+    bool IsInnerLateralBoundaryElement(const BoundaryElement<DIM-1,DIM>* pElement, double thresholdRadius) const;
+
 public:
 
     /**
@@ -219,6 +253,13 @@ public:
      * @return mDomainCentre
      */
     const c_vector<double, DIM>& rGetDomainCentre() const;
+
+    /**
+     * @return the boundary elements of the FE mesh on the inner boundary (in 3D,
+     *     the inner lateral surface, excluding the end caps), classified as for
+     *     the inner boundary condition
+     */
+    std::vector<BoundaryElement<DIM-1,DIM>*> GetInnerBoundaryElements() const;
 
     /**
      * Set the uniform initial condition used when the population is empty at the

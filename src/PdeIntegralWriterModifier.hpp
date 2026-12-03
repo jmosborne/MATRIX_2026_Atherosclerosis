@@ -51,9 +51,11 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  * of a set of PDE modifiers, to the tab-separated file "pde_integrals.dat" in
  * the simulation output directory. The first line is a header naming the columns:
  *
- *     time  num_cells  integral_<name1>  integral_<name2> ...
+ *     time  num_cells  integral_<name1>  integral_<name2> ...  total_<item1> ...
  *
- * where each name is the dependent variable name of the PDE modifier. Integrals
+ * where each name is the dependent variable name of the PDE modifier, and each
+ * item is a CellData item (added with AddCellDataTotal()) whose sum over all
+ * cells is written, e.g. the amount of a substance stored in cells. Integrals
  * are computed exactly for the piecewise-linear FE solution (element volume times
  * the mean of the nodal values).
  *
@@ -67,6 +69,9 @@ private:
 
     /** The PDE modifiers whose solutions are integrated. */
     std::vector<boost::shared_ptr<AbstractPdeModifier<DIM> > > mPdeModifiers;
+
+    /** The CellData items whose totals over all cells are written. */
+    std::vector<std::string> mCellDataTotalNames;
 
     /** Output file. */
     out_stream mpOutputFile;
@@ -106,6 +111,14 @@ public:
      * @param pPdeModifier the PDE modifier
      */
     void AddPdeModifier(boost::shared_ptr<AbstractPdeModifier<DIM> > pPdeModifier);
+
+    /**
+     * Add a CellData item whose sum over all cells is to be written, in a column
+     * named total_<name>. Cells without the item contribute zero.
+     *
+     * @param rName the name of the CellData item
+     */
+    void AddCellDataTotal(const std::string& rName);
 
     /**
      * Compute the integral of a piecewise-linear FE solution over its mesh.

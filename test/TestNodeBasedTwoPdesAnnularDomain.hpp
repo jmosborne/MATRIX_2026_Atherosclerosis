@@ -20,17 +20,19 @@
 #include "DifferentiatedCellProliferativeType.hpp"
 #include "UniformCellCycleModel.hpp"
 #include "AveragedSourceParabolicPde.hpp"
+#include "AveragedSourceWithDecayParabolicPde.hpp"
 #include "WildTypeCellMutationState.hpp"
 #include "HardSphereBoundaryCondition.hpp"
 #include "TetrahedralMesh.hpp"
 #include "TrianglesMeshReader.hpp"
 #include "ReplicatableVector.hpp"
 #include "PdeIntegralWriterModifier.hpp"
+#include "CellPdeUptakeModifier.hpp"
 
 #include "SmartPointers.hpp"
 
 /*
- * As TestNodeBasedPdeAnnularDomain, but with two PDEs solved on the annulus:
+ * A node-based cell population with two PDEs solved on a fixed annular domain:
  *
  *  - "CCL2": a chemoattractant, secreted by cells at a constant rate and
  *    supplied by a flux through the outer boundary of the annulus (a Gaussian
@@ -39,10 +41,13 @@
  *  - "Lipid": supplied by a flux through the inner boundary of the annulus
  *    (a Gaussian in theta), with a zero-flux condition on the outer boundary,
  *    and taken up by cells with first-order kinetics. It does not affect
- *    cell movement.
+ *    cell movement. The cumulative amount taken up by each cell is stored in
+ *    its CellData as "lipid_stored".
  *
- * The simulation starts with no cells; cells enter on the inner boundary at
- * angles weighted by the same Gaussian as the Lipid influx.
+ * The simulation starts with no cells. Cells enter on the inner boundary,
+ * driven by CCL2 there: the expected number entering per unit time is
+ * proportional to the integral of CCL2 around the inner boundary, and the
+ * entry position is weighted by the level of CCL2 along it.
  */
 class TestNodeBasedTwoPdesAnnularDomain_Atherosclerosis : public AbstractCellBasedTestSuite
 {
@@ -148,12 +153,14 @@ public:
         p_template_cell->GetCellData()->SetItem("CCL2_grad_x", 0.0); // used by the chemotactic force
         p_template_cell->GetCellData()->SetItem("CCL2_grad_y", 0.0);
         p_template_cell->GetCellData()->SetItem("Lipid", 0.0);
+        p_template_cell->GetCellData()->SetItem("lipid_stored", 0.0);
 
         OffLatticeSimulation<2> simulator(population);
         simulator.SetOutputDirectory("TestNodeBasedTwoPdesAnnularDomain_Atherosclerosis");
         simulator.SetDt(1.0/200.0);
         simulator.SetSamplingTimestepMultiple(200);
-        simulator.SetEndTime(100.0);
+        const double end_time = 200.0;
+        simulator.SetEndTime(end_time);
 
         RandomNumberGenerator::Instance()->Reseed(271828);
 
@@ -210,16 +217,20 @@ public:
          * cell. CCL2 also enters through the outer boundary with the same Gaussian
          * flux in theta as the Lipid influx on the inner boundary (on the outer
          * boundary the outward normal points away from the origin, so a positive
-         * value is again an influx). The inner boundary is zero flux, so there is
-         * no sink: the total amount of CCL2 grows by ccl2_constant_source per cell
-         * per unit time plus the boundary influx.
+         * value is again an influx). The inner boundary is zero flux. CCL2 decays
+         * everywhere at rate ccl2_decay_rate (a source term -k*CCL2, independent of
+         * cells), so the rate of change of the total amount of CCL2 is
+         * ccl2_constant_source per cell plus the boundary influx minus
+         * ccl2_decay_rate times the total.
          */
         double ccl2_constant_source = 0.1;
         double ccl2_linear_source = 0.0;
         double ccl2_diffusion_coefficient = 1.0;
-        MAKE_PTR_ARGS(AveragedSourceParabolicPde<2>, p_ccl2_pde,
+        double ccl2_decay_rate = 0.01;
+        MAKE_PTR_ARGS(AveragedSourceWithDecayParabolicPde<2>, p_ccl2_pde,
                       (population, ccl2_constant_source, ccl2_linear_source,
-                       ccl2_diffusion_coefficient, duDtCoefficient, scaleByCellVolume));
+                       ccl2_diffusion_coefficient, duDtCoefficient, scaleByCellVolume,
+                       ccl2_decay_rate));
         MAKE_PTR_ARGS(ParabolicFixedDomainPdeModifier<2>, p_ccl2_modifier,
                       (p_ccl2_pde, p_zero_bc, &fe_mesh));
         p_ccl2_modifier->SetDependentVariableName("CCL2");
@@ -246,36 +257,55 @@ public:
         p_lipid_modifier->SetOuterBoundaryCondition(p_zero_bc, true);
 
         /*
-         * Insert new cells on the inner boundary of the cell region,
-         * with angular positions weighted by the same Gaussian in theta as the
-         * Lipid influx. On average insertion_rate cells are
-         * added per unit time; each new cell is a copy of the template cell.
-         * This is added before the PDE modifiers so that new cells are given
-         * PDE values in the step in which they are inserted.
+         * Insert new cells on the inner boundary of the cell region, driven by
+         * CCL2 on the inner boundary of the PDE domain. In each time step the
+         * number of cells inserted is drawn from a Poisson distribution with mean
+         * k*I*dt, where I is the integral of CCL2 around the inner boundary and
+         * k = insertion_rate_per_unit_ccl2 (for small k*I*dt, this is the
+         * probability of adding a cell). Each insertion angle is drawn from the
+         * distribution proportional to the level of CCL2 around the inner
+         * boundary. Each new cell is a copy of the template cell. The CCL2 used is
+         * from the end of the previous time step. This is added before the PDE
+         * modifiers so that new cells are given PDE values in the step in which
+         * they are inserted. (The weight function and rate passed to the
+         * constructor are not used once SetPdeWeighting() is called.)
          */
         double insertion_radius = cell_inner_radius;
-        double insertion_rate = 2.0;
+        double insertion_rate_per_unit_ccl2 = 0.05;
         MAKE_PTR_ARGS(AngularWeightedCellInsertionModifier<2>, p_insertion_modifier,
-                      (p_gaussian_bc, insertion_radius, insertion_rate));
+                      (p_gaussian_bc, insertion_radius, 0.0));
         p_insertion_modifier->SetCentre(circle_centre);
+        p_insertion_modifier->SetPdeWeighting(p_ccl2_modifier, insertion_rate_per_unit_ccl2);
         // Always insert, even on top of existing cells (the repulsion force then
         // pushes them apart; it grows only logarithmically with overlap)
         p_insertion_modifier->SetMinimumSeparation(0.0);
         p_insertion_modifier->SetTemplateCell(p_template_cell);
         simulator.AddSimulationModifier(p_insertion_modifier);
 
+        /*
+         * Track the cumulative amount of Lipid taken up by each cell, stored in
+         * CellData as "lipid_stored". This must be added before the Lipid PDE
+         * modifier, as it uses the solution from the start of the time step (as
+         * the PDE solver does for the source term), and after the insertion
+         * modifier, so that new cells are included.
+         */
+        MAKE_PTR_ARGS(CellPdeUptakeModifier<2>, p_lipid_uptake_modifier,
+                      (p_lipid_modifier, "lipid_stored"));
+        simulator.AddSimulationModifier(p_lipid_uptake_modifier);
+
         simulator.AddSimulationModifier(p_ccl2_modifier);
         simulator.AddSimulationModifier(p_lipid_modifier);
 
         /*
-         * Write the number of cells and the integrals of CCL2 and Lipid over the
-         * domain to pde_integrals.dat at each output time step (plot with
+         * Write the number of cells, the integrals of CCL2 and Lipid over the
+         * domain, and the total Lipid stored in cells to pde_integrals.dat at each output time step (plot with
          * scripts/plot_pde_integrals.py). Added after the PDE modifiers so their
          * solutions are up to date when it writes.
          */
         MAKE_PTR(PdeIntegralWriterModifier<2>, p_integral_writer);
         p_integral_writer->AddPdeModifier(p_ccl2_modifier);
         p_integral_writer->AddPdeModifier(p_lipid_modifier);
+        p_integral_writer->AddCellDataTotal("lipid_stored");
         simulator.AddSimulationModifier(p_integral_writer);
 
         TS_ASSERT_EQUALS(population.GetNumRealCells(), 0u);
@@ -318,6 +348,30 @@ public:
         }
         TS_ASSERT(some_cell_has_positive_ccl2);
         TS_ASSERT(some_cell_has_positive_lipid);
+
+        /*
+         * Lipid is conserved: what has come in through the inner boundary is either
+         * still in the domain or has been taken up by (and stored in) cells. The
+         * influx is the integral of the Gaussian around the inner boundary over
+         * the simulation, amplitude*sigma*sqrt(2*pi)*inner_radius*end_time (the
+         * tails beyond +-pi are negligible); the tolerance allows for the inner
+         * boundary being a polygon.
+         */
+        double total_lipid_stored = 0.0;
+        for (AbstractCellPopulation<2>::Iterator cell_iter = population.Begin();
+             cell_iter != population.End();
+             ++cell_iter)
+        {
+            double lipid_stored = cell_iter->GetCellData()->GetItem("lipid_stored");
+            TS_ASSERT_LESS_THAN_EQUALS(0.0, lipid_stored);
+            total_lipid_stored += lipid_stored;
+        }
+        double lipid_in_domain = PdeIntegralWriterModifier<2>::IntegrateSolution(*p_lipid_modifier);
+        double expected_influx = bc_amplitude*bc_sigma*sqrt(2.0*M_PI)*inner_radius*end_time;
+        TS_ASSERT_LESS_THAN(0.0, total_lipid_stored);
+        TS_ASSERT_DELTA((total_lipid_stored + lipid_in_domain)/expected_influx, 1.0, 1e-2);
+        std::cout << "Lipid: influx " << expected_influx << ", in domain " << lipid_in_domain
+                  << ", stored in cells " << total_lipid_stored << "\n";
     }
 };
 

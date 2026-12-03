@@ -36,6 +36,8 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "ParabolicFixedDomainPdeModifier.hpp"
 
 #include <cfloat>
+
+#include "Exception.hpp"
 #include <set>
 
 template<unsigned DIM>
@@ -117,6 +119,123 @@ double ParabolicFixedDomainPdeModifier<DIM>::GetRadialDistance(const c_vector<do
 }
 
 template<unsigned DIM>
+void ParabolicFixedDomainPdeModifier<DIM>::ClassifyBoundary(double& rMinZ, double& rMaxZ, double& rThresholdRadius,
+                                                            std::set<unsigned>& rLateralNodes) const
+{
+    /*
+     * In 3D, end-cap boundary elements are those whose nodes all lie in the plane
+     * of minimum, or all in the plane of maximum, z of the boundary.
+     */
+    rMinZ = DBL_MAX;
+    rMaxZ = -DBL_MAX;
+    if constexpr (DIM == 3)
+    {
+        for (auto node_iter = this->mpFeMesh->GetBoundaryNodeIteratorBegin();
+             node_iter != this->mpFeMesh->GetBoundaryNodeIteratorEnd();
+             ++node_iter)
+        {
+            rMinZ = std::min(rMinZ, (*node_iter)->rGetLocation()[DIM-1]);
+            rMaxZ = std::max(rMaxZ, (*node_iter)->rGetLocation()[DIM-1]);
+        }
+    }
+
+    // Nodes on the inner/outer (lateral) surfaces, i.e. on any non-end boundary element
+    rLateralNodes.clear();
+    for (auto elem_iter = this->mpFeMesh->GetBoundaryElementIteratorBegin();
+         elem_iter != this->mpFeMesh->GetBoundaryElementIteratorEnd();
+         ++elem_iter)
+    {
+        if (!IsEndBoundaryElement(*elem_iter, rMinZ, rMaxZ))
+        {
+            for (unsigned i=0; i<(*elem_iter)->GetNumNodes(); i++)
+            {
+                rLateralNodes.insert((*elem_iter)->GetNodeGlobalIndex(i));
+            }
+        }
+    }
+
+    /*
+     * Classify the lateral boundary as inner/outer by radial distance from the
+     * domain centre, split at the mid-radius of the lateral boundary nodes.
+     */
+    double min_radius = DBL_MAX;
+    double max_radius = 0.0;
+    for (auto node_iter = this->mpFeMesh->GetBoundaryNodeIteratorBegin();
+         node_iter != this->mpFeMesh->GetBoundaryNodeIteratorEnd();
+         ++node_iter)
+    {
+        if (rLateralNodes.count((*node_iter)->GetIndex()) > 0)
+        {
+            double radius = GetRadialDistance((*node_iter)->rGetLocation());
+            min_radius = std::min(min_radius, radius);
+            max_radius = std::max(max_radius, radius);
+        }
+    }
+    rThresholdRadius = 0.5*(min_radius + max_radius);
+}
+
+template<unsigned DIM>
+bool ParabolicFixedDomainPdeModifier<DIM>::IsEndBoundaryElement(const BoundaryElement<DIM-1,DIM>* pElement,
+                                                                double minZ, double maxZ) const
+{
+    if constexpr (DIM != 3)
+    {
+        return false;
+    }
+    const double z_tolerance = 1e-8*std::max(1.0, maxZ - minZ);
+    bool all_at_min = true;
+    bool all_at_max = true;
+    for (unsigned i=0; i<pElement->GetNumNodes(); i++)
+    {
+        double z = pElement->GetNode(i)->rGetLocation()[DIM-1];
+        all_at_min = all_at_min && (fabs(z - minZ) < z_tolerance);
+        all_at_max = all_at_max && (fabs(z - maxZ) < z_tolerance);
+    }
+    return all_at_min || all_at_max;
+}
+
+template<unsigned DIM>
+bool ParabolicFixedDomainPdeModifier<DIM>::IsInnerLateralBoundaryElement(const BoundaryElement<DIM-1,DIM>* pElement,
+                                                                         double thresholdRadius) const
+{
+    // Classify the boundary element by the mean radial distance of its nodes
+    double mean_radius = 0.0;
+    for (unsigned i=0; i<pElement->GetNumNodes(); i++)
+    {
+        mean_radius += GetRadialDistance(pElement->GetNode(i)->rGetLocation());
+    }
+    mean_radius /= pElement->GetNumNodes();
+    return (mean_radius < thresholdRadius);
+}
+
+template<unsigned DIM>
+std::vector<BoundaryElement<DIM-1,DIM>*> ParabolicFixedDomainPdeModifier<DIM>::GetInnerBoundaryElements() const
+{
+    if (this->mpFeMesh == nullptr)
+    {
+        EXCEPTION("ParabolicFixedDomainPdeModifier has no FE mesh");
+    }
+    double min_z;
+    double max_z;
+    double threshold_radius;
+    std::set<unsigned> lateral_nodes;
+    ClassifyBoundary(min_z, max_z, threshold_radius, lateral_nodes);
+
+    std::vector<BoundaryElement<DIM-1,DIM>*> inner_elements;
+    for (auto elem_iter = this->mpFeMesh->GetBoundaryElementIteratorBegin();
+         elem_iter != this->mpFeMesh->GetBoundaryElementIteratorEnd();
+         ++elem_iter)
+    {
+        if (!IsEndBoundaryElement(*elem_iter, min_z, max_z)
+            && IsInnerLateralBoundaryElement(*elem_iter, threshold_radius))
+        {
+            inner_elements.push_back(*elem_iter);
+        }
+    }
+    return inner_elements;
+}
+
+template<unsigned DIM>
 void ParabolicFixedDomainPdeModifier<DIM>::SetDomainCentre(const c_vector<double, DIM>& rDomainCentre)
 {
     mDomainCentre = rDomainCentre;
@@ -172,74 +291,11 @@ std::shared_ptr<BoundaryConditionsContainer<DIM,DIM,1> > ParabolicFixedDomainPde
 
     std::shared_ptr<BoundaryConditionsContainer<DIM,DIM,1> > p_bcc(new BoundaryConditionsContainer<DIM,DIM,1>(false));
 
-    /*
-     * In 3D, identify the end-cap boundary elements: those whose nodes all lie in
-     * the plane of minimum, or all in the plane of maximum, z of the boundary.
-     */
-    double min_z = DBL_MAX;
-    double max_z = -DBL_MAX;
-    if constexpr (DIM == 3)
-    {
-        for (auto node_iter = this->mpFeMesh->GetBoundaryNodeIteratorBegin();
-             node_iter != this->mpFeMesh->GetBoundaryNodeIteratorEnd();
-             ++node_iter)
-        {
-            min_z = std::min(min_z, (*node_iter)->rGetLocation()[DIM-1]);
-            max_z = std::max(max_z, (*node_iter)->rGetLocation()[DIM-1]);
-        }
-    }
-    const double z_tolerance = 1e-8*std::max(1.0, max_z - min_z);
-
-    auto is_end_element = [&](BoundaryElement<DIM-1,DIM>* pElement) -> bool
-    {
-        if constexpr (DIM != 3)
-        {
-            return false;
-        }
-        bool all_at_min = true;
-        bool all_at_max = true;
-        for (unsigned i=0; i<pElement->GetNumNodes(); i++)
-        {
-            double z = pElement->GetNode(i)->rGetLocation()[DIM-1];
-            all_at_min = all_at_min && (fabs(z - min_z) < z_tolerance);
-            all_at_max = all_at_max && (fabs(z - max_z) < z_tolerance);
-        }
-        return all_at_min || all_at_max;
-    };
-
-    // Nodes on the inner/outer (lateral) surfaces, i.e. on any non-end boundary element
+    double min_z;
+    double max_z;
+    double threshold_radius;
     std::set<unsigned> lateral_nodes;
-    for (auto elem_iter = this->mpFeMesh->GetBoundaryElementIteratorBegin();
-         elem_iter != this->mpFeMesh->GetBoundaryElementIteratorEnd();
-         ++elem_iter)
-    {
-        if (!is_end_element(*elem_iter))
-        {
-            for (unsigned i=0; i<(*elem_iter)->GetNumNodes(); i++)
-            {
-                lateral_nodes.insert((*elem_iter)->GetNodeGlobalIndex(i));
-            }
-        }
-    }
-
-    /*
-     * Classify the lateral boundary as inner/outer by radial distance from the
-     * domain centre, split at the mid-radius of the lateral boundary nodes.
-     */
-    double min_radius = DBL_MAX;
-    double max_radius = 0.0;
-    for (auto node_iter = this->mpFeMesh->GetBoundaryNodeIteratorBegin();
-         node_iter != this->mpFeMesh->GetBoundaryNodeIteratorEnd();
-         ++node_iter)
-    {
-        if (lateral_nodes.count((*node_iter)->GetIndex()) > 0)
-        {
-            double radius = GetRadialDistance((*node_iter)->rGetLocation());
-            min_radius = std::min(min_radius, radius);
-            max_radius = std::max(max_radius, radius);
-        }
-    }
-    double threshold_radius = 0.5*(min_radius + max_radius);
+    ClassifyBoundary(min_z, max_z, threshold_radius, lateral_nodes);
 
     // Impose any Dirichlet conditions on boundary nodes
     for (auto node_iter = this->mpFeMesh->GetBoundaryNodeIteratorBegin();
@@ -274,21 +330,14 @@ std::shared_ptr<BoundaryConditionsContainer<DIM,DIM,1> > ParabolicFixedDomainPde
     {
         boost::shared_ptr<AbstractBoundaryCondition<DIM> > p_bc;
         bool is_neumann;
-        if (is_end_element(*elem_iter))
+        if (IsEndBoundaryElement(*elem_iter, min_z, max_z))
         {
             is_neumann = mIsEndNeumannBoundaryCondition;
             p_bc = mpEndBoundaryCondition;
         }
         else
         {
-            // Classify the boundary element by the mean radial distance of its nodes
-            double mean_radius = 0.0;
-            for (unsigned i=0; i<DIM; i++)
-            {
-                mean_radius += GetRadialDistance((*elem_iter)->GetNode(i)->rGetLocation());
-            }
-            mean_radius /= DIM;
-            bool is_inner = (mean_radius < threshold_radius);
+            bool is_inner = IsInnerLateralBoundaryElement(*elem_iter, threshold_radius);
 
             is_neumann = is_inner ? mIsInnerNeumannBoundaryCondition : mIsOuterNeumannBoundaryCondition;
             p_bc = is_inner ? mpInnerBoundaryCondition : mpOuterBoundaryCondition;

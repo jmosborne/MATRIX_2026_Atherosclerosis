@@ -47,6 +47,7 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "CellVecData.hpp"
 #include "Exception.hpp"
 #include "RandomNumberGenerator.hpp"
+#include "ReplicatableVector.hpp"
 #include "SimulationTime.hpp"
 
 template<unsigned DIM>
@@ -64,6 +65,8 @@ AngularWeightedCellInsertionModifier<DIM>::AngularWeightedCellInsertionModifier(
       mMinZ(0.0),
       mMaxZ(0.0),
       mNumAxialBins(1),
+      mInsertionRatePerUnitIntegral(0.0),
+      mLastBoundaryIntegral(0.0),
       mNumCellsInserted(0),
       mNumInsertionsSkipped(0)
 {
@@ -126,6 +129,25 @@ void AngularWeightedCellInsertionModifier<DIM>::SetAxialRange(double minZ, doubl
     mMaxZ = maxZ;
     mNumAxialBins = numAxialBins;
     mCumulativeWeights.clear();
+}
+
+template<unsigned DIM>
+void AngularWeightedCellInsertionModifier<DIM>::SetPdeWeighting(boost::shared_ptr<ParabolicFixedDomainPdeModifier<DIM> > pPdeModifier,
+                                                                double insertionRatePerUnitIntegral)
+{
+    if (!pPdeModifier || insertionRatePerUnitIntegral < 0.0)
+    {
+        EXCEPTION("SetPdeWeighting() needs a PDE modifier and a non-negative insertion rate");
+    }
+    mpPdeModifier = pPdeModifier;
+    mInsertionRatePerUnitIntegral = insertionRatePerUnitIntegral;
+    mInnerBoundaryElements.clear();
+}
+
+template<unsigned DIM>
+double AngularWeightedCellInsertionModifier<DIM>::GetLastBoundaryIntegral() const
+{
+    return mLastBoundaryIntegral;
 }
 
 template<unsigned DIM>
@@ -231,32 +253,58 @@ void AngularWeightedCellInsertionModifier<DIM>::SetupSolve(AbstractCellPopulatio
     {
         EXCEPTION("AngularWeightedCellInsertionModifier requires a centre-based cell population");
     }
-    BuildCumulativeWeights();
+    if (!mpPdeModifier)
+    {
+        BuildCumulativeWeights();
+    }
 }
 
 template<unsigned DIM>
 void AngularWeightedCellInsertionModifier<DIM>::UpdateAtEndOfTimeStep(AbstractCellPopulation<DIM,DIM>& rCellPopulation)
 {
+    if (mpPdeModifier)
+    {
+        InsertCellsUsingPde(rCellPopulation);
+        return;
+    }
+
     if (mCumulativeWeights.empty())
     {
         BuildCumulativeWeights();
     }
 
-    // Draw the number of insertions this step from a Poisson distribution (Knuth's method)
-    double mean = mInsertionRate*SimulationTime::Instance()->GetTimeStep();
+    unsigned num_insertions = DrawPoisson(mInsertionRate*SimulationTime::Instance()->GetTimeStep());
+    std::vector<c_vector<double, DIM> > locations;
+    for (unsigned i=0; i<num_insertions; i++)
+    {
+        locations.push_back(SampleLocation());
+    }
+    InsertCellsAt(rCellPopulation, locations);
+}
+
+template<unsigned DIM>
+unsigned AngularWeightedCellInsertionModifier<DIM>::DrawPoisson(double mean)
+{
+    // Knuth's method
     RandomNumberGenerator* p_gen = RandomNumberGenerator::Instance();
-    unsigned num_insertions = 0;
+    unsigned num = 0;
     double threshold = exp(-mean);
     double product = p_gen->ranf();
     while (product > threshold)
     {
-        num_insertions++;
+        num++;
         product *= p_gen->ranf();
     }
+    return num;
+}
 
-    for (unsigned i=0; i<num_insertions; i++)
+template<unsigned DIM>
+void AngularWeightedCellInsertionModifier<DIM>::InsertCellsAt(AbstractCellPopulation<DIM,DIM>& rCellPopulation,
+                                                              const std::vector<c_vector<double, DIM> >& rLocations)
+{
+    for (const c_vector<double, DIM>& r_location : rLocations)
     {
-        if (InsertCell(rCellPopulation, SampleLocation()))
+        if (InsertCell(rCellPopulation, r_location))
         {
             mNumCellsInserted++;
         }
@@ -265,6 +313,125 @@ void AngularWeightedCellInsertionModifier<DIM>::UpdateAtEndOfTimeStep(AbstractCe
             mNumInsertionsSkipped++;
         }
     }
+}
+
+template<unsigned DIM>
+void AngularWeightedCellInsertionModifier<DIM>::InsertCellsUsingPde(AbstractCellPopulation<DIM,DIM>& rCellPopulation)
+{
+    if (mInnerBoundaryElements.empty())
+    {
+        mInnerBoundaryElements = mpPdeModifier->GetInnerBoundaryElements();
+        if (mInnerBoundaryElements.empty())
+        {
+            EXCEPTION("The PDE's FE mesh has no inner boundary elements");
+        }
+    }
+    Vec solution = mpPdeModifier->GetSolution();
+    if (solution == nullptr)
+    {
+        EXCEPTION("The PDE modifier has no solution; is it set up?");
+    }
+    ReplicatableVector solution_repl(solution);
+
+    // Integral of the (non-negative part of the) linear FE solution over each inner boundary element
+    const unsigned num_elements = mInnerBoundaryElements.size();
+    std::vector<double> cumulative_integrals(num_elements);
+    double total = 0.0;
+    for (unsigned e=0; e<num_elements; e++)
+    {
+        BoundaryElement<DIM-1,DIM>* p_element = mInnerBoundaryElements[e];
+        c_vector<double, DIM> direction;
+        double determinant;
+        p_element->CalculateWeightedDirection(direction, determinant);
+        double measure = determinant/((DIM == 3) ? 2.0 : 1.0); // length (2D) or area (3D)
+
+        double mean_u = 0.0;
+        for (unsigned i=0; i<p_element->GetNumNodes(); i++)
+        {
+            mean_u += std::max(0.0, solution_repl[p_element->GetNodeGlobalIndex(i)]);
+        }
+        mean_u /= p_element->GetNumNodes();
+
+        total += measure*mean_u;
+        cumulative_integrals[e] = total;
+    }
+    mLastBoundaryIntegral = total;
+    if (total <= 0.0)
+    {
+        return;
+    }
+
+    unsigned num_insertions = DrawPoisson(mInsertionRatePerUnitIntegral*total*SimulationTime::Instance()->GetTimeStep());
+    RandomNumberGenerator* p_gen = RandomNumberGenerator::Instance();
+    std::vector<c_vector<double, DIM> > locations;
+    for (unsigned n=0; n<num_insertions; n++)
+    {
+        // Choose an element with probability proportional to its integral of u
+        double target = p_gen->ranf()*total;
+        unsigned e = std::upper_bound(cumulative_integrals.begin(), cumulative_integrals.end(), target) - cumulative_integrals.begin();
+        e = std::min(e, num_elements - 1);
+        BoundaryElement<DIM-1,DIM>* p_element = mInnerBoundaryElements[e];
+        const unsigned num_nodes = p_element->GetNumNodes();
+
+        std::vector<double> nodal_u(num_nodes);
+        double max_u = 0.0;
+        for (unsigned i=0; i<num_nodes; i++)
+        {
+            nodal_u[i] = std::max(0.0, solution_repl[p_element->GetNodeGlobalIndex(i)]);
+            max_u = std::max(max_u, nodal_u[i]);
+        }
+
+        /*
+         * Choose a point within the element with density proportional to u, by
+         * rejection sampling: draw uniformly distributed barycentric coordinates
+         * (spacings of sorted uniforms) and accept with probability u/max(u).
+         */
+        std::vector<double> barycentric(num_nodes);
+        while (true)
+        {
+            std::vector<double> cuts(num_nodes - 1);
+            for (double& r_cut : cuts)
+            {
+                r_cut = p_gen->ranf();
+            }
+            std::sort(cuts.begin(), cuts.end());
+            double previous = 0.0;
+            for (unsigned i=0; i<num_nodes - 1; i++)
+            {
+                barycentric[i] = cuts[i] - previous;
+                previous = cuts[i];
+            }
+            barycentric[num_nodes - 1] = 1.0 - previous;
+
+            double u = 0.0;
+            for (unsigned i=0; i<num_nodes; i++)
+            {
+                u += barycentric[i]*nodal_u[i];
+            }
+            if (p_gen->ranf()*max_u <= u)
+            {
+                break;
+            }
+        }
+        c_vector<double, DIM> point = zero_vector<double>(DIM);
+        for (unsigned i=0; i<num_nodes; i++)
+        {
+            point += barycentric[i]*p_element->GetNode(i)->rGetLocation();
+        }
+
+        // Move the point radially onto the insertion circle (or cylinder)
+        if constexpr (DIM >= 2)
+        {
+            double theta = atan2(point[1] - mCentre[1], point[0] - mCentre[0]);
+            c_vector<double, DIM> location = GetLocationOnSurface(theta, 0.0);
+            if constexpr (DIM == 3)
+            {
+                location[2] = point[2];
+            }
+            locations.push_back(location);
+        }
+    }
+    InsertCellsAt(rCellPopulation, locations);
 }
 
 template<unsigned DIM>
@@ -350,6 +517,11 @@ void AngularWeightedCellInsertionModifier<DIM>::OutputSimulationModifierParamete
 {
     *rParamsFile << "\t\t\t<InsertionRadius>" << mInsertionRadius << "</InsertionRadius>\n";
     *rParamsFile << "\t\t\t<InsertionRate>" << mInsertionRate << "</InsertionRate>\n";
+    *rParamsFile << "\t\t\t<UsePdeWeighting>" << bool(mpPdeModifier) << "</UsePdeWeighting>\n";
+    if (mpPdeModifier)
+    {
+        *rParamsFile << "\t\t\t<InsertionRatePerUnitIntegral>" << mInsertionRatePerUnitIntegral << "</InsertionRatePerUnitIntegral>\n";
+    }
     *rParamsFile << "\t\t\t<MinimumSeparation>" << mMinimumSeparation << "</MinimumSeparation>\n";
     *rParamsFile << "\t\t\t<NumAngularBins>" << mNumAngularBins << "</NumAngularBins>\n";
     *rParamsFile << "\t\t\t<UseAxialRange>" << mUseAxialRange << "</UseAxialRange>\n";

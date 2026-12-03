@@ -1,0 +1,510 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{listings}
+
+\lstset{basicstyle=\ttfamily\small, columns=fullflexible, breaklines=true,
+        frame=single, framesep=4pt, xleftmargin=6pt, xrightmargin=6pt}
+
+\newcommand{\Gin}{\Gamma_{\mathrm{in}}}
+\newcommand{\Gout}{\Gamma_{\mathrm{out}}}
+% Code names: allow line breaks after underscores and (with \/) slashes
+\newcommand{\brkus}{\textunderscore\allowbreak}
+\newcommand{\code}[1]{{\ttfamily\let\_\brkus\def\/{/\allowbreak}#1}}
+\setlength{\emergencystretch}{3em}
+\newcommand{\vx}{\mathbf{x}}
+\newcommand{\vn}{\mathbf{n}}
+\newcommand{\vF}{\mathbf{F}}
+
+\title{A hybrid cell-based model of monocyte entry and lipid uptake\\
+       in an annular vessel-wall domain\\[4pt]
+       \large \code{TestNodeBasedTwoPdesAnnularDomain} (MATRIX\_2026\_Atherosclerosis)}
+\author{}
+\date{3 December 2026\\[6pt]
+      \small\itshape This report was generated using Claude (Anthropic) from the Chaste
+      code and simulation output of the MATRIX\_2026\_Atherosclerosis project.}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}\sloppy
+This report describes the two-dimensional simulation in the Chaste test
+file \code{TestNodeBasedTwoPdesAnnularDomain.hpp}. Two reaction--diffusion
+equations, for a chemoattractant (CCL2) and for lipid, are solved by the finite
+element method on a fixed annulus $30<r<50$, coupled to an off-lattice
+(node-based) population of cells. Cells enter through the inner boundary at a
+rate and position set by CCL2 there, move by chemotaxis up the CCL2 gradient and
+repel one another, secrete CCL2 and take up lipid. The amount of lipid each cell
+takes up is tracked and stored on the cell. We give the geometry, the equations
+with their boundary and initial conditions, the rules applied in each time step,
+the parameter values, results of a run to $t=200$, and instructions for running
+the simulation.
+\end{abstract}
+
+\tableofcontents
+
+%==============================================================================
+\section{Geometry and mesh}
+\label{sec:geometry}
+
+The domain is the annulus
+\[
+  \Omega = \{\vx \in \mathbb{R}^2 : 30 < |\vx| < 50\},
+\]
+with inner boundary $\Gin = \{|\vx| = 30\}$ and outer boundary
+$\Gout = \{|\vx| = 50\}$ (Figure~\ref{fig:geometry}). Polar coordinates
+$(r,\theta)$, $\theta\in(-\pi,\pi]$, are centred on the origin. In the
+atherosclerosis setting, $\Gin$ represents the endothelium (the lumen side,
+where lipid and monocytes enter), and $\Gout$ the outer wall.
+
+Both PDEs are solved on a single fixed, unstructured triangular mesh
+(\code{test\/data\/circular\_annulus\_inner30\_outer50.\{node,ele,edge\}}) with
+2120 nodes, 3989 linear triangles and 251 boundary edges (94 on $\Gin$, 157 on
+$\Gout$, so boundary edges have length $\approx 2$). It was generated with
+Shewchuk's Triangle (minimum angle $30^\circ$, maximum area 2) by
+\begin{lstlisting}
+cd test/data
+python3 generate_annulus.py --inner 30 --outer 50 --n-inner 94 --n-outer 157 --max-area 2.0
+\end{lstlisting}
+The boundaries are therefore polygons inscribed in the circles; the inner
+polygon's perimeter is within $0.02\%$ of $2\pi\cdot 30$.
+
+Cells are confined to the narrower annulus $30.5 \le r \le 49.5$ (dashed in
+Figure~\ref{fig:geometry}), so that every cell lies strictly inside the FE mesh.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\textwidth]{figures/geometry.pdf}
+  \caption{(a) The domain $\Omega$, the FE mesh, the inner (red) and outer
+  (blue) boundaries, and the bounds of the region available to cells (dashed).
+  The shaded profiles, drawn radially, show the Gaussian boundary fluxes
+  $g(\theta)$ (scaled by 8): lipid enters through $\Gin$ and CCL2 through
+  $\Gout$, both centred on $\theta=0$. (b) Close-up of the mesh at $\theta=0$.}
+  \label{fig:geometry}
+\end{figure}
+
+%==============================================================================
+\section{Continuum model}
+\label{sec:pdes}
+
+\subsection{Cell density}
+The cells enter the PDEs through a cell density that is piecewise constant on
+the FE mesh. If element $E$ (of area $|E|$) contains the centres of $N_E(t)$
+cells, then
+\begin{equation}
+  \rho(\vx,t) = \frac{N_E(t)}{|E|}, \qquad \vx \in E .
+  \label{eq:density}
+\end{equation}
+
+\subsection{Boundary flux profile}
+Both influxes use the same Gaussian in the polar angle,
+\begin{equation}
+  g(\theta) = A \exp\!\left(-\frac{\Delta\theta^2}{2\sigma^2}\right),
+  \qquad \Delta\theta = \operatorname{atan2}\big(\sin(\theta-\theta_0),\,\cos(\theta-\theta_0)\big),
+  \label{eq:gaussian}
+\end{equation}
+with $A=1$, $\theta_0=0$ and $\sigma=0.25$\,rad (Figure~\ref{fig:flux}). The
+wrapped angle difference $\Delta\theta\in(-\pi,\pi]$ makes $g$ periodic. On a
+circle of radius $R$ the total flux is
+$\int g\,ds \approx A\sigma\sqrt{2\pi}\,R$, which is $18.80$ per unit time on
+$\Gin$ ($R=30$) and $31.33$ on $\Gout$ ($R=50$).
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.55\textwidth]{figures/flux_profile.pdf}
+  \caption{The flux profile $g(\theta)$ of \eqref{eq:gaussian}; the shaded band
+  is $|\theta|<\sigma$, i.e.\ an arc of length $7.5$ on $\Gin$ and $12.5$ on
+  $\Gout$.}
+  \label{fig:flux}
+\end{figure}
+
+\subsection{CCL2 (chemoattractant)}
+The CCL2 concentration $c(\vx,t)$ satisfies
+\begin{align}
+  \frac{\partial c}{\partial t} &= D_c \nabla^2 c + \beta\,\rho(\vx,t) - k_c\, c,
+     && \vx\in\Omega,\ t>0, \label{eq:ccl2}\\
+  D_c \nabla c\cdot\vn &= 0, && \vx\in\Gin, \label{eq:ccl2_bc_in}\\
+  D_c \nabla c\cdot\vn &= g(\theta), && \vx\in\Gout, \label{eq:ccl2_bc_out}\\
+  c(\vx,0) &= 0, && \vx\in\Omega, \label{eq:ccl2_ic}
+\end{align}
+where $\vn$ is the outward unit normal to $\Omega$ (pointing towards the origin
+on $\Gin$ and away from it on $\Gout$). Since the flux of $c$ is
+$-D_c\nabla c$, its outward component is $-D_c\nabla c\cdot\vn=-g$, so a
+positive $g$ is an \emph{influx}. Each cell secretes CCL2 at rate $\beta$, and
+CCL2 decays everywhere at rate $k_c$. Integrating \eqref{eq:ccl2} over
+$\Omega$,
+\begin{equation}
+  \frac{d}{dt}\int_\Omega c\,dA = \beta N(t) + \int_{\Gout} g\,ds - k_c\int_\Omega c\,dA,
+  \label{eq:ccl2_balance}
+\end{equation}
+where $N(t)$ is the number of cells.
+
+\subsection{Lipid}
+The lipid concentration $\ell(\vx,t)$ satisfies
+\begin{align}
+  \frac{\partial \ell}{\partial t} &= D_\ell \nabla^2 \ell - \lambda\,\rho(\vx,t)\,\ell,
+     && \vx\in\Omega,\ t>0, \label{eq:lipid}\\
+  D_\ell \nabla \ell\cdot\vn &= g(\theta), && \vx\in\Gin, \label{eq:lipid_bc_in}\\
+  D_\ell \nabla \ell\cdot\vn &= 0, && \vx\in\Gout, \label{eq:lipid_bc_out}\\
+  \ell(\vx,0) &= 0, && \vx\in\Omega. \label{eq:lipid_ic}
+\end{align}
+Lipid enters through the endothelium $\Gin$ and is taken up by cells with
+first-order kinetics (rate constant $\lambda$ per cell). It does not affect
+cell movement.
+
+\subsection{Numerical solution}
+Both PDEs are discretised with piecewise-linear finite elements on the mesh of
+Section~\ref{sec:geometry}, and advanced by one backward-Euler step of size
+$\Delta t$ per cell time step (Chaste's \code{SimpleLinearParabolicSolver}).
+The diffusion term is implicit, but the source terms
+$\beta\rho - k_c c$ and $-\lambda\rho\ell$ are evaluated with the solution
+$u^n$ from the \emph{start} of the step, and with the cell density
+\eqref{eq:density} computed from the cell positions at the end of that step's
+movement. The Neumann conditions are added as boundary integrals over the
+boundary edges. With a consistent mass matrix, this scheme conserves the
+integral exactly:
+\[
+  \int_\Omega u^{n+1}\,dA = \int_\Omega u^{n}\,dA
+  + \Delta t\left(\int_\Omega f(u^n)\,dA + \int_{\partial\Omega} g\,ds\right),
+\]
+which is what makes the lipid bookkeeping in Section~\ref{sec:uptake} exact.
+Each cell is given the value of $c$ and $\ell$ interpolated linearly at its
+centre, and the gradient $\nabla c$ of the FE solution in the element that
+contains it (constant on each element).
+
+%==============================================================================
+\section{Cell-based model}
+\label{sec:cells}
+
+Cells are points $\vx_i(t)$, $i=1,\dots,N(t)$, each with radius $R_c=0.5$
+(rest separation $s=2R_c=1$). They do not divide or die; the population
+changes only by cells entering (Section~\ref{sec:insertion}).
+
+\subsection{Equation of motion}
+Cell positions follow the overdamped equation
+\begin{equation}
+  \nu \frac{d\vx_i}{dt} = \sum_{j\neq i} \vF^{\mathrm{rep}}_{ij}
+       + \vF^{\mathrm{chem}}_i + \vF^{\mathrm{noise}}_i ,
+  \label{eq:motion}
+\end{equation}
+with damping $\nu=1$, integrated by forward Euler with step $\Delta t$.
+
+\paragraph{Repulsion.}
+For a pair at distance $d_{ij}=|\vx_j-\vx_i|$ with unit vector
+$\hat{\mathbf{u}}_{ij}=(\vx_j-\vx_i)/d_{ij}$, only overlapping cells
+($d_{ij}<s$) interact:
+\begin{equation}
+  \vF^{\mathrm{rep}}_{ij} =
+  \begin{cases}
+    \mu\, s \log\!\left(1 + \dfrac{d_{ij}-s}{s}\right) \hat{\mathbf{u}}_{ij}, & d_{ij} < s,\\[6pt]
+    \mathbf{0}, & d_{ij} \ge s,
+  \end{cases}
+  \label{eq:repulsion}
+\end{equation}
+with $\mu=15$. The logarithm is negative for $d_{ij}<s$, so the force pushes
+cell $i$ away from cell $j$. It grows only logarithmically as
+$d_{ij}\to 0$, which allows cells to be inserted on top of one another
+(Section~\ref{sec:insertion}). (There is no adhesion.) Neighbours are found
+within an interaction cut-off of $1.5$.
+
+\paragraph{Chemotaxis.}
+Cells move up the CCL2 gradient:
+\begin{equation}
+  \vF^{\mathrm{chem}}_i = \chi\, \nabla c(\vx_i,t), \qquad \chi=2.5,
+  \label{eq:chemotaxis}
+\end{equation}
+using the gradient from the end of the previous time step.
+
+\paragraph{Random motion.}
+\begin{equation}
+  \vF^{\mathrm{noise}}_i = \frac{\nu\sqrt{2 D_{\mathrm{cell}}\Delta t}}{\Delta t}\,\boldsymbol{\xi}_i,
+  \qquad D_{\mathrm{cell}} = \frac{k_B T}{6\pi\eta R_c},
+  \label{eq:noise}
+\end{equation}
+where $\boldsymbol{\xi}_i$ are independent standard normal vectors drawn every
+step, so that the noise alone gives $\vx_i \mapsto \vx_i + \sqrt{2D_{\mathrm{cell}}\Delta t}\,\boldsymbol{\xi}_i$.
+With Chaste's $k_B$ in its internal units, $T=296$ and $\eta=1$, this gives
+$D_{\mathrm{cell}}\approx 1.56\times10^{-5}$; the RMS noise displacement over
+the whole run is only $\approx 0.1$ cell diameters, so in practice the cells
+move deterministically.
+
+\subsection{Confinement}
+After each movement step, any cell with $|\vx_i|<30.5$ is moved radially onto
+the circle $|\vx|=30.5$, and any cell with $|\vx_i|>49.5$ onto $|\vx|=49.5$
+(two hard-circle boundary conditions).
+
+\subsection{Cell entry}
+\label{sec:insertion}
+Cells enter through the endothelium at a rate and position set by CCL2 on
+$\Gin$. Let $c^+=\max(c,0)$ and
+\begin{equation}
+  I(t) = \int_{\Gin} c^+(\vx,t)\, ds ,
+  \label{eq:inner_integral}
+\end{equation}
+computed exactly for the piecewise-linear solution (edge length times the mean
+of the two nodal values, summed over the edges of $\Gin$). In each time step:
+\begin{enumerate}
+  \item The number of new cells is drawn from a Poisson distribution with mean
+    $k_{\mathrm{ins}}\, I(t)\,\Delta t$, with $k_{\mathrm{ins}}=0.05$. Since
+    $k_{\mathrm{ins}} I\Delta t \ll 1$, this is the probability of adding one
+    cell in the step; the expected number of cells entering by time $t$ is
+    $\int_0^t k_{\mathrm{ins}} I(s)\,ds$.
+  \item For each new cell, a point $\vx^*\in\Gin$ is drawn from the density
+    proportional to $c^+$ on $\Gin$: first an edge is chosen with probability
+    proportional to its integral of $c^+$, then a point on it by rejection
+    sampling against the linear profile of $c^+$ along the edge.
+  \item The cell is placed at the same angle on the insertion circle,
+    $\vx = 30.5\,\vx^*/|\vx^*|$.
+\end{enumerate}
+$I$ and $c$ are from the end of the previous time step. New cells are copies of
+a template cell (same type and cell data, with stored lipid zero), and are
+inserted even if they overlap existing cells. Since CCL2 is initially zero
+everywhere, no cells enter until CCL2 from $\Gout$ has diffused to $\Gin$.
+
+\subsection{Lipid uptake and storage}
+\label{sec:uptake}
+Each cell carries a cell-data item \code{lipid\_stored}, $s_i(t)$, the total
+lipid it has taken up. It is updated in each step to match the sink term of
+\eqref{eq:lipid} exactly. Integrating $-\lambda\rho\ell^n$ over element $E$
+gives $-\lambda N_E \bar\ell^{\,n}_E$, where $\bar\ell^{\,n}_E$ is the mean of
+the nodal values of $\ell^n$ on $E$ (exact for linear elements); each of the
+$N_E$ cells in $E$ is credited with an equal share:
+\begin{equation}
+  s_i^{n+1} = s_i^n + \lambda\, \bar\ell^{\,n}_{E(i)}\, \Delta t ,
+  \qquad s_i = 0 \text{ when cell $i$ enters},
+  \label{eq:uptake}
+\end{equation}
+where $E(i)$ is the element containing cell $i$. Consequently lipid is
+conserved:
+\begin{equation}
+  \int_\Omega \ell\, dA + \sum_i s_i = \int_0^t\!\!\int_{\Gin} g\, ds\, dt'
+  \approx A\sigma\sqrt{2\pi}\cdot 30\cdot t ,
+  \label{eq:lipid_balance}
+\end{equation}
+which the test checks at the end of the run (to $1\%$; in practice it holds to
+about $0.1\%$, the difference coming mainly from the polygonal boundary).
+
+%==============================================================================
+\section{Rules applied in each time step}
+\label{sec:algorithm}
+
+The simulation is a Chaste \code{OffLatticeSimulation} on a
+\code{NodeBasedCellPopulation}, starting with no cells, with
+$\Delta t = 0.005$ and end time $T_{\mathrm{end}}=200$. In each step, in this
+order:
+\begin{enumerate}
+  \item \textbf{Forces.} Compute the repulsion \eqref{eq:repulsion},
+    chemotaxis \eqref{eq:chemotaxis} (using $\nabla c$ stored on each cell from
+    the previous step) and noise \eqref{eq:noise} forces.
+  \item \textbf{Move.} Update each position by forward Euler applied to
+    \eqref{eq:motion}.
+  \item \textbf{Confine.} Project cells inside $r=30.5$ or outside $r=49.5$
+    back onto those circles.
+  \item \textbf{Advance time} $t\to t+\Delta t$, then call the simulation
+    modifiers in the order they were added:
+  \begin{enumerate}
+    \item \textbf{Cell entry} (\code{AngularWeightedCellInsertionModifier}, in
+      CCL2-weighted mode): insert new cells as in
+      Section~\ref{sec:insertion}, using $c^n$.
+    \item \textbf{Lipid uptake} (\code{CellPdeUptakeModifier}): add
+      $\lambda\bar\ell^{\,n}_{E(i)}\Delta t$ to each cell's \code{lipid\_stored},
+      using $\ell^n$ and the current positions \eqref{eq:uptake}. This must come
+      before the lipid PDE is solved.
+    \item \textbf{CCL2 PDE} (\code{ParabolicFixedDomainPdeModifier}): find
+      the element containing each cell, form $\rho$, take one step of
+      \eqref{eq:ccl2}--\eqref{eq:ccl2_bc_out} to get $c^{n+1}$, and store
+      $c$ and $\nabla c$ on each cell.
+    \item \textbf{Lipid PDE} (\code{ParabolicFixedDomainPdeModifier}): the same
+      for \eqref{eq:lipid}--\eqref{eq:lipid_bc_out}, giving $\ell^{n+1}$, stored on
+      each cell.
+    \item \textbf{Output} (\code{PdeIntegralWriterModifier}): every 200 steps
+      (each unit of time), write $t$, $N$, $\int_\Omega c\,dA$,
+      $\int_\Omega \ell\,dA$ and $\sum_i s_i$ to \code{pde\_integrals.dat}.
+  \end{enumerate}
+\end{enumerate}
+Cell positions and cell data (\code{results\_*.vtu}) and both PDE solutions
+(\code{pde\_results\_CCL2\_*.vtu}, \code{pde\_results\_Lipid\_*.vtu}) are also
+written every 200 steps.
+
+%==============================================================================
+\section{Parameters}
+\label{sec:parameters}
+
+\begin{table}[h]
+\centering
+\footnotesize
+\begin{tabular}{@{}lp{4.6cm}lp{5.6cm}@{}}
+\toprule
+Symbol & Meaning & Value & In the test \\
+\midrule
+$R_{\mathrm{in}}, R_{\mathrm{out}}$ & radii of $\Gin$, $\Gout$ & 30, 50 & \code{inner\_radius}, \code{outer\_radius} \\
+-- & cell region & $30.5\le r\le 49.5$ & \code{cell\_inner/outer\_radius} \\
+$A,\ \theta_0,\ \sigma$ & boundary flux profile \eqref{eq:gaussian} & 1, 0, 0.25 & \code{bc\_amplitude}, \code{bc\_centre\_angle}, \code{bc\_sigma} \\
+$D_c$ & CCL2 diffusion coefficient & 1 & \code{ccl2\_diffusion\_coefficient} \\
+$\beta$ & CCL2 secretion per cell & 0.1 & \code{ccl2\_constant\_source} \\
+$k_c$ & CCL2 decay rate & 0.01 & \code{ccl2\_decay\_rate} \\
+$D_\ell$ & lipid diffusion coefficient & 1 & \code{lipid\_diffusion\_coefficient} \\
+$\lambda$ & lipid uptake rate per cell & 0.1 & \code{-lipid\_linear\_source} \\
+$k_{\mathrm{ins}}$ & entry rate per unit $I$ & 0.05 & \code{insertion\_rate\_per\_unit\_ccl2} \\
+$\chi$ & chemotaxis coefficient & 2.5 & \code{SetChemotaxisCoefficient} \\
+$\mu$ & repulsion strength & 15 & default \\
+$R_c$ & cell radius & 0.5 & default \\
+$\nu$ & damping constant & 1 & default \\
+$T,\ \eta$ & temperature, viscosity in \eqref{eq:noise} & 296, 1 & \code{SetAbsoluteTemperature}, \code{SetViscosity} \\
+$\Delta t$ & time step & 0.005 & \code{SetDt(1.0/200.0)} \\
+$T_{\mathrm{end}}$ & end time & 200 & \code{end\_time} \\
+-- & random seed & 271828 & \code{Reseed} \\
+\bottomrule
+\end{tabular}
+\caption{Parameter values (dimensionless; lengths are in cell diameters).
+Most are placeholders chosen to illustrate the model rather than fitted to
+data.}
+\label{tab:parameters}
+\end{table}
+
+%==============================================================================
+\section{Results}
+\label{sec:results}
+
+Figures~\ref{fig:snapshots}--\ref{fig:stored} show a single run to
+$t=200$ with the parameters of Table~\ref{tab:parameters}.
+
+CCL2 enters at $\Gout$ around $\theta=0$ and diffuses inwards; the first cell
+enters at $t=40$, once CCL2 has reached $\Gin$. Cells enter where CCL2 on
+$\Gin$ is highest, directly across the wall from the CCL2 source, and migrate outwards up
+the CCL2 gradient, forming a column across the wall at $\theta\approx 0$ that
+accumulates against the outer wall (Figures~\ref{fig:snapshots}
+and~\ref{fig:stored}). Because the cells secrete CCL2, the integral $I$ grows
+(from 6.4 at $t=50$ to 40 at $t=100$ and 243 at $t=200$), and with it the entry
+rate: the model has a positive feedback, and the number of cells is still
+accelerating at $t=200$ (682 cells), even with the decay of CCL2. The number of
+cells that entered follows the expected value $\int_0^t k_{\mathrm{ins}} I\,ds$
+closely (Figure~\ref{fig:inner}b).
+
+Lipid in the domain rises until $t\approx 110$ and then falls, as the growing
+population takes it up faster than it enters. At $t=200$, $831$ units of lipid
+remain in the domain and $2926$ have been taken up by cells, totalling the
+$3760$ that entered (Figure~\ref{fig:timeseries}). Cells near the inner wall,
+where lipid enters, have stored least, and those packed against the outer wall
+have stored the most (Figure~\ref{fig:stored}).
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/snapshots.png}
+  \caption{CCL2 (top) and lipid (bottom) at $t=50$, 100 and 200, with the cell
+  centres coloured by their stored lipid $s_i$ from white (none) to black (the
+  largest value at $t=200$), on the same scale in all panels (bottom colour
+  bar). Note the different colour scales for the fields.}
+  \label{fig:snapshots}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/time_series.pdf}
+  \caption{Number of cells, total CCL2 and lipid in the domain, and total lipid
+  stored in cells over time. In the last panel the lipid in the domain plus the
+  lipid stored (dashed) lies on top of the total lipid influx
+  $A\sigma\sqrt{2\pi}\cdot30\cdot t$ (dotted), as required by
+  \eqref{eq:lipid_balance}.}
+  \label{fig:timeseries}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/inner_boundary_ccl2.pdf}
+  \caption{(a) CCL2 on the inner boundary $\Gin$ at $t=50$, 100 and 200; this is
+  the weight used to choose where cells enter. (b) Number of cells that entered
+  compared with the expected number $\int_0^t k_{\mathrm{ins}}I(s)\,ds$, with $I$
+  computed from the saved CCL2 solutions.}
+  \label{fig:inner}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/lipid_stored.png}
+  \caption{Cells at $t=200$ coloured by their stored lipid $s_i$ from white
+  (none) to black (most), (a) in the plane and (b) in polar coordinates (dashed
+  lines: bounds of the cell region).}
+  \label{fig:stored}
+\end{figure}
+
+\clearpage
+%==============================================================================
+\section{Running the simulation}
+\label{sec:running}
+
+\subsection{Files}
+\begin{center}
+\small
+\begin{tabular}{@{}lp{6.3cm}@{}}
+\toprule
+File (in \code{projects/MATRIX\_2026\_Atherosclerosis}) & Purpose \\
+\midrule
+\code{test/TestNodeBasedTwoPdesAnnularDomain.hpp} & the simulation (set-up, parameters, checks) \\
+\code{test/data/circular\_annulus\_inner30\_outer50.*} & FE mesh \\
+\code{test/data/generate\_annulus.py} & mesh generator (needs \code{triangle}) \\
+\code{src/ParabolicFixedDomainPdeModifier.*} & parabolic PDE on a fixed mesh, separate inner/outer BCs \\
+\code{src/AveragedSourceWithDecayParabolicPde.*} & averaged cell source plus uniform decay (CCL2) \\
+\code{src/GaussianAngularBoundaryCondition.*} & the flux profile $g(\theta)$ \\
+\code{src/AngularWeightedCellInsertionModifier.*} & cell entry (CCL2-weighted mode) \\
+\code{src/CellPdeUptakeModifier.*} & per-cell lipid uptake (\code{lipid\_stored}) \\
+\code{src/CellDataChemotacticForce.*} & chemotaxis force \\
+\code{src/SimpleLogarithmicRepulsionForce.*} & repulsion force \\
+\code{src/HardSphereBoundaryCondition.*} & confinement to $30.5\le r\le 49.5$ \\
+\code{src/PdeIntegralWriterModifier.*} & writes \code{pde\_integrals.dat} \\
+\code{scripts/plot\_pde\_integrals.py} & time-series plot and CSV \\
+\code{scripts/make\_two\_pde\_report\_figures.py} & figures for this report \\
+\code{docs/two\_pde\_annulus\_report.tex} & this report \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Build and run}
+From a configured Chaste build directory (here \code{/home/chaste/build}):
+\begin{lstlisting}
+cd /home/chaste/build
+make -j8 TestNodeBasedTwoPdesAnnularDomain
+cd projects/MATRIX_2026_Atherosclerosis/test
+./TestNodeBasedTwoPdesAnnularDomain
+\end{lstlisting}
+The run to $t=200$ takes about 5 minutes on one core. It must be run in
+serial. At the end it prints the lipid balance, e.g.
+\begin{lstlisting}
+Lipid: influx 3759.94, in domain 831.183, stored in cells 2926.32
+\end{lstlisting}
+and checks that: cells were inserted and stay within $30.5\le r\le 49.5$;
+CCL2 and lipid are non-negative; lipid on $\Gin$ is higher at $\theta=0$ than
+at $\theta=\pi$; every cell has non-negative CCL2, lipid and stored lipid; and
+the lipid balance \eqref{eq:lipid_balance} holds to $1\%$.
+
+Output goes to
+\begin{lstlisting}
+$CHASTE_TEST_OUTPUT/TestNodeBasedTwoPdesAnnularDomain_Atherosclerosis/results_from_time_0/
+\end{lstlisting}
+(\code{\$CHASTE\_TEST\_OUTPUT} is \code{/home/chaste/testoutput} here). The \code{.vtu} files can be
+opened in ParaView via \code{results.pvd}.
+
+\subsection{Changing parameters}
+All parameters are local variables in
+\code{TestNodeBasedTwoPdesOnAnnulus()} (Table~\ref{tab:parameters}). Points to
+note when changing them:
+\begin{itemize}
+  \item To change the radii, generate a new mesh with \code{generate\_annulus.py}
+    (spacing $\approx$ one or two cell diameters), and set \code{inner\_radius},
+    \code{outer\_radius} and the mesh file name; the cell region, insertion
+    radius and checks follow from the radii.
+  \item The PDE source terms are explicit in time, so $k_c\Delta t$ and
+    $\lambda\rho\Delta t$ must stay small.
+  \item The order in which the modifiers are added matters: entry, then
+    uptake, then the CCL2 and lipid PDEs, then output.
+  \item With secretion and CCL2-driven entry, the population grows without
+    bound unless CCL2 is removed fast enough (larger $k_c$, smaller
+    $k_{\mathrm{ins}}$ or $\beta$, or a sink at a boundary).
+\end{itemize}
+
+\end{document}

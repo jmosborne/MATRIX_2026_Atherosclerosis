@@ -57,6 +57,12 @@ void PdeIntegralWriterModifier<DIM>::AddPdeModifier(boost::shared_ptr<AbstractPd
 }
 
 template<unsigned DIM>
+void PdeIntegralWriterModifier<DIM>::AddCellDataTotal(const std::string& rName)
+{
+    mCellDataTotalNames.push_back(rName);
+}
+
+template<unsigned DIM>
 double PdeIntegralWriterModifier<DIM>::IntegrateSolution(AbstractPdeModifier<DIM>& rPdeModifier)
 {
     TetrahedralMesh<DIM,DIM>* p_mesh = rPdeModifier.GetFeMesh();
@@ -98,6 +104,20 @@ void PdeIntegralWriterModifier<DIM>::WriteData(AbstractCellPopulation<DIM,DIM>& 
     {
         *mpOutputFile << "\t" << IntegrateSolution(*p_modifier);
     }
+    for (const std::string& r_name : mCellDataTotalNames)
+    {
+        double total = 0.0;
+        for (typename AbstractCellPopulation<DIM>::Iterator cell_iter = rCellPopulation.Begin();
+             cell_iter != rCellPopulation.End();
+             ++cell_iter)
+        {
+            if (cell_iter->GetCellData()->HasItem(r_name))
+            {
+                total += cell_iter->GetCellData()->GetItem(r_name);
+            }
+        }
+        *mpOutputFile << "\t" << total;
+    }
     *mpOutputFile << "\n";
     mpOutputFile->flush();
 }
@@ -113,6 +133,10 @@ void PdeIntegralWriterModifier<DIM>::SetupSolve(AbstractCellPopulation<DIM,DIM>&
     for (auto& p_modifier : mPdeModifiers)
     {
         *mpOutputFile << "\tintegral_" << p_modifier->rGetDependentVariableName();
+    }
+    for (const std::string& r_name : mCellDataTotalNames)
+    {
+        *mpOutputFile << "\ttotal_" << r_name;
     }
     *mpOutputFile << "\n";
 

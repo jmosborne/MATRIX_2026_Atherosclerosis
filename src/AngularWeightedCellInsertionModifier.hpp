@@ -42,6 +42,7 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "AbstractCellBasedSimulationModifier.hpp"
 #include "AbstractBoundaryCondition.hpp"
+#include "ParabolicFixedDomainPdeModifier.hpp"
 
 /**
  * A modifier that inserts new cells on a circle (e.g. the inner boundary of an
@@ -67,6 +68,23 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  * tabulated on a fine grid in [-pi, pi) (times the axial range). If an existing cell lies within the minimum separation of the
  * proposed location, that insertion is skipped (this avoids singular repulsion
  * forces).
+ *
+ * Alternatively, if SetPdeWeighting() is called, insertion is driven by the
+ * solution u of a PDE (e.g. a chemoattractant) on the inner boundary of its FE
+ * mesh, instead of by the weight function and fixed rate:
+ *  - the number of insertions in each time step is drawn from a Poisson
+ *    distribution with mean k*I*dt, where I is the integral of u over the inner
+ *    boundary (around the inner circle in 2D, over the inner surface in 3D) and
+ *    k is the insertion rate per unit integral. For small k*I*dt this is the
+ *    probability of inserting one cell in the step;
+ *  - each insertion position is drawn from the distribution proportional to u on
+ *    the inner boundary (a boundary element is chosen with probability
+ *    proportional to its integral of u, then a point within it with density
+ *    proportional to u), and then moved radially onto the insertion circle (or
+ *    cylinder, keeping its z coordinate).
+ * The integral is computed exactly for the piecewise-linear FE solution; negative
+ * nodal values are treated as zero. The solution used is the one from the end of
+ * the previous time step, as this modifier should be added before the PDE modifiers.
  *
  * Each new cell is a copy of a template cell: same mutation state, proliferative
  * type, cell properties, cell data and type of cell-cycle/SRN model, with its
@@ -118,6 +136,18 @@ private:
 
     /** Normalised cumulative weights over the (axial, angular) bins (built in SetupSolve()). */
     std::vector<double> mCumulativeWeights;
+
+    /** PDE modifier whose solution on the inner boundary drives insertion, if SetPdeWeighting() has been called. */
+    boost::shared_ptr<ParabolicFixedDomainPdeModifier<DIM> > mpPdeModifier;
+
+    /** Expected number of insertions per unit time per unit integral of the PDE solution over the inner boundary. */
+    double mInsertionRatePerUnitIntegral;
+
+    /** The inner boundary elements of the PDE's FE mesh (cached on first use). */
+    std::vector<BoundaryElement<DIM-1,DIM>*> mInnerBoundaryElements;
+
+    /** Integral of the PDE solution over the inner boundary at the last insertion step. */
+    double mLastBoundaryIntegral;
 
     /** Optional template cell copied to make new cells (need not be in the population). */
     CellPtr mpTemplateCell;
@@ -176,6 +206,29 @@ private:
      */
     bool InsertCell(AbstractCellPopulation<DIM,DIM>& rCellPopulation, const c_vector<double, DIM>& rLocation);
 
+    /**
+     * Draw a number from a Poisson distribution.
+     *
+     * @param mean the mean
+     * @return the sample
+     */
+    static unsigned DrawPoisson(double mean);
+
+    /**
+     * Insert cells as described for SetPdeWeighting().
+     *
+     * @param rCellPopulation reference to the cell population
+     */
+    void InsertCellsUsingPde(AbstractCellPopulation<DIM,DIM>& rCellPopulation);
+
+    /**
+     * Try to insert a cell at each of a number of locations, updating the counts.
+     *
+     * @param rCellPopulation reference to the cell population
+     * @param rLocations the locations
+     */
+    void InsertCellsAt(AbstractCellPopulation<DIM,DIM>& rCellPopulation, const std::vector<c_vector<double, DIM> >& rLocations);
+
 public:
 
     /**
@@ -219,6 +272,22 @@ public:
      * @param pTemplateCell the template cell
      */
     void SetTemplateCell(CellPtr pTemplateCell);
+
+    /**
+     * Drive insertion by the solution of a PDE on the inner boundary of its FE mesh,
+     * instead of by the weight function and fixed insertion rate (see the class
+     * documentation). The weight function and insertion rate passed to the
+     * constructor are then not used.
+     *
+     * @param pPdeModifier the PDE modifier
+     * @param insertionRatePerUnitIntegral expected number of insertions per unit time
+     *     per unit integral of the solution over the inner boundary
+     */
+    void SetPdeWeighting(boost::shared_ptr<ParabolicFixedDomainPdeModifier<DIM> > pPdeModifier,
+                         double insertionRatePerUnitIntegral);
+
+    /** @return the integral of the PDE solution over the inner boundary at the last time step (if SetPdeWeighting() has been called) */
+    double GetLastBoundaryIntegral() const;
 
     /** @return the number of cells inserted so far */
     unsigned GetNumCellsInserted() const;
